@@ -20,6 +20,7 @@ import { applyBulkWhatsAppButtonReply, extractTemplateButtonLabel, markBulkAutoR
 import { continueWaitingBotFlow } from '@/lib/whatsappBotFlow/executor';
 import { getResolvedWhatsAppAgentsCredentials } from '@/lib/whatsappAgents/shared/envConfigStore';
 import { resolveWaAccountSender, runWithWaSender } from '@/lib/services/whatsappService';
+import { buildWhatsAppWebhookArchivePayload } from '@/lib/whatsapp/webhookEventArchive';
 
 type WhatsAppStatus = {
   id?: string;
@@ -302,11 +303,12 @@ export async function POST(request: NextRequest) {
   const { supabaseAdmin } = getSupabaseAdmin();
   const db: any = supabaseAdmin || (await createClient());
   const now = new Date().toISOString();
+  const archivePayload = buildWhatsAppWebhookArchivePayload(body);
   const { data: webhookEvent, error: webhookInsertError } = await db
     .from('whatsapp_webhook_events')
     .insert({
       event_type: 'messages',
-      payload: body,
+      payload: archivePayload,
       received_at: now,
       process_status: 'RECEIVED',
     })

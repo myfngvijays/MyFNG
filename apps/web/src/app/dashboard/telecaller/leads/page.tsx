@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, Suspense, useRef, useMemo, useLayoutE
 import { createPortal } from 'react-dom';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
+import { CRM_LEADS_LIST_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
 import MlScoreBadge from '@/components/telecaller/crm/MlScoreBadge';
 import Link from 'next/link';
 import DashboardLayout from '@/components/DashboardLayout';
@@ -1630,7 +1631,7 @@ function TelecallerCrmLeadsContent() {
     const id = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       void load({ silent: true });
-    }, 15000);
+    }, CRM_LEADS_LIST_POLL_MS);
     return () => window.clearInterval(id);
   }, [load, viewMode]);
 

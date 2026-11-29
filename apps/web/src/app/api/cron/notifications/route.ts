@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { dispatchPushToUser } from '@/lib/push/dispatchPush';
 import type { NotificationPriority, NotificationType } from '@/shared/types/notifications';
 import { notificationRetentionCutoffIso } from '@/shared/types/notifications';
+import { purgeOldWhatsappWebhookEvents } from '@/lib/whatsapp/purgeWebhookEvents';
 
 export const dynamic = 'force-dynamic';
 
@@ -1596,7 +1597,11 @@ export async function GET(req: NextRequest) {
   const task = String(req.nextUrl.searchParams.get('task') || 'followup_reminder');
   if (task === 'purge_old') {
     const res = await purgeOldNotifications();
-    return NextResponse.json({ ...res, task }, { status: res.ok ? 200 : 500 });
+    const whatsappWebhookPurge = await purgeOldWhatsappWebhookEvents();
+    return NextResponse.json(
+      { ...res, task, whatsapp_webhook_events: whatsappWebhookPurge },
+      { status: res.ok && whatsappWebhookPurge.ok ? 200 : 500 },
+    );
   }
   if (task === 'followup_reminder' || task === 'test_followup_reminder') {
     const purge = await purgeOldNotifications();

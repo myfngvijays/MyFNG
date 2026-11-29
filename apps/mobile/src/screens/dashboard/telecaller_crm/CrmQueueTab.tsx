@@ -33,6 +33,7 @@ import {
   loadTelecallerCrmFilterPrefs,
   saveTelecallerCrmFilterPrefs,
 } from '../../../lib/crmFilterPrefs';
+import { CRM_LEADS_LIST_POLL_MS } from '../../../lib/crmPollIntervals';
 import { leadStatusCardColors, leadStatusKpiColors, statusAccentColor } from '../../../lib/telecaller/leadStatusColors';
 import { mergeCrmStatusFilters } from '../../../lib/telecaller/crmStatusFilters';
 import { leadMatchesCrmQueueFilter, splitCrmStatusFilter } from '../../../lib/telecaller/crmLeadFilters';
@@ -666,7 +667,7 @@ export default function CrmQueueTab({
     if (!localPrefsReady || viewMode === 'chart') return;
     const id = setInterval(() => {
       if (AppState.currentState === 'active') void load();
-    }, 15000);
+    }, CRM_LEADS_LIST_POLL_MS);
     return () => clearInterval(id);
   }, [load, localPrefsReady, viewMode]);
 

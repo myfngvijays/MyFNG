@@ -7,6 +7,7 @@ import WhatsAppMobilePreviewModal from '@/components/shared/WhatsAppMobilePrevie
 import CrmLeadEditForm from '@/components/telecaller/crm/CrmLeadEditForm';
 import { isWhatsAppSessionWindowClosed } from '@/lib/whatsapp/sessionWindow';
 import { formatPhoneDisplay } from '@/lib/phoneIntl';
+import { CRM_WHATSAPP_INBOX_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
 
 type ChatRow = {
   phone: string;
@@ -463,7 +464,7 @@ export default function WhatsAppWebWorkspace({
     };
     window.addEventListener('myfng:wa-message', onLive);
     window.addEventListener('myfng:wa-unread-bump', onLive);
-    const pollId = window.setInterval(silentRefresh, 3000);
+    const pollId = window.setInterval(silentRefresh, CRM_WHATSAPP_INBOX_POLL_MS);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') void silentRefresh();
     };

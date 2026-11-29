@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiFetch } from '../../lib/api';
 import { getSupabaseAccessToken } from '../../lib/supabase';
 import { ENV } from '../../config/environment';
+import { CRM_WHATSAPP_CHAT_POLL_MS } from '../../lib/crmPollIntervals';
 
 // WhatsApp (Android light) palette.
 const WA = {
@@ -431,7 +432,7 @@ export default function TelecallerWhatsAppChat({ phone, customerName, onBack, on
     if (!normalized) return;
     const id = setInterval(() => {
       void load({ silent: true });
-    }, 2500);
+    }, CRM_WHATSAPP_CHAT_POLL_MS);
     return () => clearInterval(id);
   }, [normalized, load]);
 

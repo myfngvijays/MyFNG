@@ -37,6 +37,7 @@ import {
 import toast from 'react-hot-toast';
 import { formatClientNetworkError } from '@/lib/formatClientNetworkError';
 import { createClient } from '@/lib/supabase/client';
+import { CRM_WHATSAPP_CHAT_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
 import WhatsAppTemplatePickerModal from '@/components/shared/WhatsAppTemplatePickerModal';
 import { formatPhoneDisplay } from '@/lib/phoneIntl';
 import {
@@ -2312,7 +2313,7 @@ export default function WhatsAppMobilePreviewModal({
     const pollId = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void refreshConversation();
-    }, 2500);
+    }, CRM_WHATSAPP_CHAT_POLL_MS);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') void refreshConversation();

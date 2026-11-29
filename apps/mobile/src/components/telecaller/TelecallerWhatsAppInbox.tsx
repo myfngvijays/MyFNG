@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiFetch } from '../../lib/api';
 import { COLORS, SHADOWS } from '../../constants/theme';
 import { isWhatsAppSessionWindowClosed } from '../../lib/whatsappSessionWindow';
+import { CRM_WHATSAPP_INBOX_POLL_MS } from '../../lib/crmPollIntervals';
 import TelecallerWhatsAppChat from './TelecallerWhatsAppChat';
 
 const WA = {
@@ -166,7 +167,7 @@ export default function TelecallerWhatsAppInbox({ visible, onClose, onOpenLead }
     if (!visible || activePhone) return;
     const id = setInterval(() => {
       void fetchChats({ silent: true });
-    }, 8000);
+    }, CRM_WHATSAPP_INBOX_POLL_MS);
     return () => clearInterval(id);
   }, [visible, activePhone, fetchChats]);
 
