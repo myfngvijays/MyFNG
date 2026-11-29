@@ -614,6 +614,30 @@ export async function GET(request: NextRequest) {
         continue;
       }
       const isMerge = event === 'PHONE_DUPLICATE_MERGED';
+      if (event === 'LEADTAG' || event === 'API_REQUEST' || event === 'LEAD_ASSIGNED') {
+        items.push({
+          id: `hist-${leadId}-${i}`,
+          kind: event === 'API_REQUEST' ? 'system' : event === 'LEADTAG' ? 'update' : 'system',
+          at,
+          title: String(h.summary || event).slice(0, 240),
+          body:
+            String(h.summary || '').includes('\n')
+              ? String(h.summary || '')
+                  .split('\n')
+                  .slice(1)
+                  .join('\n')
+                  .trim() || null
+              : h.remark
+                ? String(h.remark)
+                : null,
+          meta: {
+            event,
+            status: h.status || null,
+            by: String(h.by_name || h.by || '').trim() || null,
+          },
+        });
+        continue;
+      }
       if (isMerge && h.previous_label) histMergeIds.add(String(h.previous_label));
       const statusLabel = friendlyPipelineStatus(h.status || h.previous_status);
       const summaryLines = String(h.summary || '')

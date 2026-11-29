@@ -372,7 +372,7 @@ export function isAfterAssignmentResume(now: Date = new Date()): boolean {
   return getIstClock(now).minutes >= resume;
 }
 
-/** Lead assignment (not auto-dial): skip weekly off + leave until 7:00 PM IST. Hours / autodial toggle ignored. */
+/** Used by auto-dial cover logic only — new lead assignment uses Telecaller Distribution (no week-off gate). */
 export function getAssignmentAvailability(
   cfg: ClickToCallConfig,
   telecallerId?: string | null,

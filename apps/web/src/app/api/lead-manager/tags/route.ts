@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
+import {
+  fetchLeadTagNamesLabel,
+  logLeadTagChangeActivity,
+} from '@/lib/telecaller/leadActivityAudit';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -249,6 +253,8 @@ export async function POST(request: NextRequest) {
       : [];
     if (!leadId) return NextResponse.json({ error: 'lead_id required' }, { status: 400 });
 
+    const beforeLabel = await fetchLeadTagNamesLabel(supabaseAdmin, leadId);
+
     // Expand parent (common) tags — applying "Meta Ads A" also keeps "Meta Ads"
     if (tagIds.length) {
       const { data: rows } = await supabaseAdmin
@@ -279,6 +285,10 @@ export async function POST(request: NextRequest) {
         );
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      const afterLabel = await fetchLeadTagNamesLabel(supabaseAdmin, leadId);
+      void logLeadTagChangeActivity(leadId, beforeLabel, afterLabel, { id: gate.userId }).catch(
+        () => undefined,
+      );
       return NextResponse.json({ success: true, lead_id: leadId, tag_ids: tagIds, mode: 'add' });
     }
 
@@ -293,6 +303,10 @@ export async function POST(request: NextRequest) {
       );
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     }
+    const afterLabel = await fetchLeadTagNamesLabel(supabaseAdmin, leadId);
+    void logLeadTagChangeActivity(leadId, beforeLabel, afterLabel, { id: gate.userId }).catch(
+      () => undefined,
+    );
     return NextResponse.json({ success: true, lead_id: leadId, tag_ids: tagIds });
   }
 

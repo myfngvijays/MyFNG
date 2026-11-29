@@ -24,12 +24,6 @@ import {
   type CatchAllAssignees,
   type SourceRoute,
 } from '@/lib/enquiry/sourceRoutes';
-import { getClickToCallConfig } from '@/lib/telecaller/clickToCallConfig';
-import {
-  getAssignmentAvailability,
-  resolveAvailableCoverId,
-} from '@/lib/telecaller/clickToCallHours';
-
 const ENQUIRY_TABLE = 'enquiry_hub';
 const ALLOCATOR_STATE_KEY = 'GLOBAL';
 
@@ -291,31 +285,8 @@ async function pickDirectedAssignees(
     }));
   if (!rows.length) return { telecallerId: null, reason: 'no_active_allocations', channel: channel || null };
 
-  let hoursCfg: Awaited<ReturnType<typeof getClickToCallConfig>> | null = null;
-  try {
-    hoursCfg = await getClickToCallConfig();
-  } catch {
-    hoursCfg = null;
-  }
-
-  const roster: AllocationRow[] = [];
-  if (hoursCfg) {
-    for (const row of rows) {
-      const id = String(row.telecaller_id);
-      const avail = getAssignmentAvailability(hoursCfg, id);
-      if (avail.available) {
-        roster.push({ ...row });
-        continue;
-      }
-      const coverId = resolveAvailableCoverId(hoursCfg, id);
-      if (!coverId || coverId === id) continue;
-      const existing = roster.find((item) => item.telecaller_id === coverId);
-      if (existing) existing.allocation_percent += Number(row.allocation_percent || 0);
-      else roster.push({ ...row, telecaller_id: coverId });
-    }
-  }
-  const pool = hoursCfg ? roster : rows;
-  if (!pool.length) return { telecallerId: null, reason: 'no_telecaller_on_duty', channel: channel || null };
+  // Lead assignment follows Telecaller Distribution only (not Click-to-Call working days / week off).
+  const pool = rows;
 
   const loginActive = await fetchLoginActiveIds(pool.map((row) => String(row.telecaller_id)));
   const loginFiltered = pool.filter((row) => loginActive.has(String(row.telecaller_id)));
@@ -407,42 +378,7 @@ export async function pickTelecallerWeightedRoundRobin(
     return { telecallerId: null, reason: 'no_telecaller_for_channel', channel: channel || null };
   }
 
-  let hoursCfg: Awaited<ReturnType<typeof getClickToCallConfig>> | null = null;
-  try {
-    hoursCfg = await getClickToCallConfig();
-  } catch {
-    hoursCfg = null;
-  }
-
-  const rosterFiltered: AllocationRow[] = [];
-  if (hoursCfg) {
-    for (const row of channelFiltered) {
-      const id = String(row.telecaller_id);
-      const avail = getAssignmentAvailability(hoursCfg, id);
-      if (avail.available) {
-        const existing = rosterFiltered.find((r) => r.telecaller_id === id);
-        if (existing) {
-          existing.allocation_percent += Number(row.allocation_percent || 0);
-        } else {
-          rosterFiltered.push({ ...row });
-        }
-        continue;
-      }
-      const coverId = resolveAvailableCoverId(hoursCfg, id);
-      if (!coverId || coverId === id) continue;
-      const existing = rosterFiltered.find((r) => r.telecaller_id === coverId);
-      if (existing) {
-        existing.allocation_percent += Number(row.allocation_percent || 0);
-      } else {
-        rosterFiltered.push({ ...row, telecaller_id: coverId });
-      }
-    }
-  }
-
-  const pool = hoursCfg ? rosterFiltered : channelFiltered;
-  if (pool.length === 0) {
-    return { telecallerId: null, reason: 'no_telecaller_on_duty', channel: channel || null };
-  }
+  const pool = channelFiltered;
 
   const loginActive = await fetchLoginActiveIds(pool.map((r) => String(r.telecaller_id)));
   const loginFiltered = pool.filter((r) => loginActive.has(String(r.telecaller_id)));
@@ -513,16 +449,7 @@ export async function pickTelecallerForLead(opts?: {
     const triggers = await fetchMessageTriggers();
     const matched = findMatchingMessageTrigger(messageText, triggers);
     if (matched) {
-      let telecallerId = matched.telecaller_id;
-      try {
-        const hoursCfg = await getClickToCallConfig();
-        const avail = getAssignmentAvailability(hoursCfg, telecallerId);
-        if (!avail.available) {
-          telecallerId = resolveAvailableCoverId(hoursCfg, telecallerId) || telecallerId;
-        }
-      } catch {
-        /* keep trigger owner */
-      }
+      const telecallerId = matched.telecaller_id;
 
       const loginActive = await fetchLoginActiveIds(
         [telecallerId, matched.telecaller_id].filter(Boolean),

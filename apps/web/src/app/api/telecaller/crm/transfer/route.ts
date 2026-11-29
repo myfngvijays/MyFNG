@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { leadDisplayStatus } from '@/lib/telecaller/leadDisplayStatus';
 import { istDayBounds } from '@/lib/telecaller/crmDateRange';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
+import { logLeadAssignActivity, resolveTelecallerDisplayName } from '@/lib/telecaller/leadActivityAudit';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,6 +51,7 @@ export async function POST(request: NextRequest) {
     if (!lead) return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
 
     if (transferType === 'TRANSFER' || transferType === 'ESCALATE') {
+      const fromId = lead.assigned_telecaller_id ? String(lead.assigned_telecaller_id) : null;
       const { error: updErr } = await db
         .from('service_leads')
         .update({
@@ -58,6 +60,17 @@ export async function POST(request: NextRequest) {
         })
         .eq('id', leadId);
       if (updErr) return NextResponse.json({ error: updErr.message }, { status: 400 });
+      if (fromId !== toId) {
+        const [fromName, toName] = await Promise.all([
+          fromId ? resolveTelecallerDisplayName(db, fromId) : Promise.resolve(''),
+          resolveTelecallerDisplayName(db, toId),
+        ]);
+        void logLeadAssignActivity(leadId, {
+          fromName: fromName || null,
+          toName,
+          mode: transferType,
+        }).catch(() => undefined);
+      }
     }
 
     const statusSnapshot = leadDisplayStatus(lead);

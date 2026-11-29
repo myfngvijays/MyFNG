@@ -28,7 +28,7 @@ const CTC_NAV: {
   description: string;
 }[] = [
   { id: 'gateway', label: 'Gateway', icon: PhoneCall, description: 'URL, auto-dial & tokens' },
-  { id: 'days', label: 'Working Days', icon: CalendarDays, description: 'Shift, weekly off & cover' },
+  { id: 'days', label: 'Working Days', icon: CalendarDays, description: 'Auto-dial hours only (not lead assign)' },
   { id: 'leave', label: 'Leave', icon: CalendarOff, description: 'Emergency / planned leave' },
   { id: 'did', label: 'DID', icon: Hash, description: 'Exclusive number assignment' },
   { id: 'phones', label: 'From Numbers', icon: Phone, description: 'Telecaller callback phones' },
@@ -835,8 +835,8 @@ export default function ClickToCallSetupPanel({ canEditSecrets = true }: { canEd
         </h2>
         <p className="text-sm text-slate-500 mb-3">
           {section === 'leave'
-            ? 'Emergency ya planned leave pe nayi lead is person ko nahi — cover telecaller auto-assign. 7:00 PM IST ke baad usi din ki leads unko wapas assign hongi.'
-            : 'Weekly off pe 7:00 PM IST tak nayi lead is person ko nahi jayegi — cover telecaller auto-assign. 7:00 PM ke baad off-day leads unko milengi. Fresh auto-dial alag on/off. Manual Call kabhi block nahi.'}
+            ? 'Leave / emergency sirf auto-dial shift ke liye. Naya lead assign Telecaller Distribution se — cover telecaller yahan auto-dial cover ke liye.'
+            : 'New lead assign hamesha Telecaller Distribution se (%, channel, pincode) — week off yahan sirf Fresh auto-dial / shift ke liye. Manual Call kabhi block nahi.'}
         </p>
 
         {section === 'days' ? (

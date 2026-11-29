@@ -3,6 +3,7 @@ import {
   buildTelecrmFieldSummaryNote,
 } from '@/lib/telecrm/utmFields';
 import { extractUtmFromUnknown } from '@/lib/utm';
+import { logLeadApiRequestActivity } from '@/lib/telecaller/leadActivityAudit';
 
 const EXTERNAL_AUTOUPDATE_URL =
   'https://022os10kr2.execute-api.ap-south-1.amazonaws.com/enterprise/66f6bc6faf29b5a6f29c9bbf/autoupdatelead';
@@ -39,7 +40,10 @@ export async function postTelecrmCustomBody(body: unknown) {
   }
 }
 
-async function postTelecrmPayload(fields: Record<string, string | number | boolean>) {
+async function postTelecrmPayload(
+  fields: Record<string, string | number | boolean>,
+  audit?: { leadId?: string | null; label?: string | null },
+) {
   const summary = buildTelecrmFieldSummaryNote(fields);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TELECRM_TIMEOUT_MS);
@@ -66,6 +70,17 @@ async function postTelecrmPayload(fields: Record<string, string | number | boole
     clearTimeout(timer);
   }
   const responseBody = await res.text().catch(() => '');
+
+  const leadId = String(audit?.leadId || '').trim();
+  const label = String(audit?.label || 'TeleCRM autoupdate').trim();
+  if (leadId) {
+    void logLeadApiRequestActivity(leadId, {
+      label,
+      httpStatus: res.status,
+      ok: res.ok,
+      detail: responseBody ? responseBody.slice(0, 240) : null,
+    }).catch(() => undefined);
+  }
 
   if (!res.ok) {
     throw new Error(`External API failed: ${res.status} ${responseBody || ''}`.trim());
@@ -131,7 +146,10 @@ export async function pushServiceLeadToTeleCRM(
     });
   }
 
-  await postTelecrmPayload(fields);
+  await postTelecrmPayload(fields, {
+    leadId: leadRow.id ? String(leadRow.id) : null,
+    label: 'TeleCRM autoupdate',
+  });
 }
 
 export async function saveBookedVehicleToProfile(

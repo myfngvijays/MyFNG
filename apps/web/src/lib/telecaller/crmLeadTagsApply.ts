@@ -1,4 +1,8 @@
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
+import {
+  fetchLeadTagNamesLabel,
+  logLeadTagChangeActivity,
+} from '@/lib/telecaller/leadActivityAudit';
 
 const TAG_COLORS = [
   '#DDD6FE',
@@ -131,9 +135,10 @@ export async function replaceLeadTags(
   const { supabaseAdmin } = getSupabaseAdmin();
   if (!supabaseAdmin) return { ok: false, tag_ids: [], error: 'Admin unavailable' };
 
+  const beforeLabel = await fetchLeadTagNamesLabel(supabaseAdmin, lead);
   const removed = await supabaseAdmin.from('crm_lead_tag_map').delete().eq('lead_id', lead);
   if (removed.error) return { ok: false, tag_ids: [], error: removed.error.message };
-  return addLeadTags(lead, tagIds, taggedBy);
+  return addLeadTags(lead, tagIds, taggedBy, { auditBefore: beforeLabel });
 }
 
 /** Merge-add tags onto a lead (does not remove existing). Also adds parent tags. */
@@ -141,6 +146,7 @@ export async function addLeadTags(
   leadId: string,
   tagIds: string[],
   taggedBy?: string | null,
+  opts?: { auditBefore?: string },
 ): Promise<{ ok: boolean; tag_ids: string[]; error?: string }> {
   const lead = String(leadId || '').trim();
   const incoming = Array.from(new Set(tagIds.map((x) => String(x || '').trim()).filter(Boolean)));
@@ -148,6 +154,11 @@ export async function addLeadTags(
 
   const { supabaseAdmin } = getSupabaseAdmin();
   if (!supabaseAdmin) return { ok: false, tag_ids: [], error: 'Admin unavailable' };
+
+  const beforeLabel =
+    opts?.auditBefore != null
+      ? opts.auditBefore
+      : await fetchLeadTagNamesLabel(supabaseAdmin, lead);
 
   // Expand parents
   const { data: rows } = await supabaseAdmin
@@ -175,6 +186,10 @@ export async function addLeadTags(
     })),
   );
   if (error) return { ok: false, tag_ids: [], error: error.message };
+  const afterLabel = await fetchLeadTagNamesLabel(supabaseAdmin, lead);
+  void logLeadTagChangeActivity(lead, beforeLabel, afterLabel, { id: taggedBy || null }).catch(
+    () => undefined,
+  );
   return { ok: true, tag_ids: Array.from(expanded) };
 }
 

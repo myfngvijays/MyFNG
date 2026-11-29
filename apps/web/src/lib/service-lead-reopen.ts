@@ -11,6 +11,10 @@ import {
 import type { LeadDistributionChannelId } from '@/lib/enquiry/leadChannels';
 import { notifyTelecallerNewLeadAssignedSafe } from '@/lib/notifications';
 import { addLeadTags, ensureTagIdsByNames, mergeLeadTagsFromLosers } from '@/lib/telecaller/crmLeadTagsApply';
+import {
+  logLeadAssignActivity,
+  resolveTelecallerDisplayName,
+} from '@/lib/telecaller/leadActivityAudit';
 import { isDisposableOtpStubLead, isPlaceholderCustomerName } from '@/lib/otp-stub-lead';
 import { leadDisplayStatus } from '@/lib/telecaller/leadDisplayStatus';
 import { istDateTimeToIso } from '@/lib/telecaller/crmDateRange';
@@ -541,6 +545,17 @@ export async function upsertBookingServiceLead(
     if (error || !inserted) {
       throw new Error(error?.message || 'Booking lead insert failed');
     }
+    if (payload.assigned_telecaller_id) {
+      const toName = await resolveTelecallerDisplayName(
+        supabaseAdmin,
+        String(payload.assigned_telecaller_id),
+      );
+      void logLeadAssignActivity(String(inserted.id), {
+        toName,
+        mode: 'AUTO',
+        source: bookingSourceLabel(payload),
+      }).catch(() => undefined);
+    }
     await flagBookingForTelecaller(supabaseAdmin, {
       leadId: String(inserted.id),
       leadNumber: String(inserted.lead_number || inserted.id),
@@ -706,6 +721,24 @@ export async function upsertBookingServiceLead(
   }
 
   await softDeleteSiblingLeads(supabaseAdmin, phone10, updated.id);
+
+  const nextAssigneeId = patch.assigned_telecaller_id
+    ? String(patch.assigned_telecaller_id)
+    : input.leadPayload.assigned_telecaller_id
+      ? String(input.leadPayload.assigned_telecaller_id)
+      : null;
+  if (nextAssigneeId && nextAssigneeId !== previousAssignee) {
+    const [fromName, toName] = await Promise.all([
+      previousAssignee ? resolveTelecallerDisplayName(supabaseAdmin, previousAssignee) : Promise.resolve(''),
+      resolveTelecallerDisplayName(supabaseAdmin, nextAssigneeId),
+    ]);
+    void logLeadAssignActivity(String(updated.id), {
+      fromName: fromName || null,
+      toName,
+      mode: 'AUTO',
+      source: bookingSourceLabel(input.leadPayload),
+    }).catch(() => undefined);
+  }
 
   await flagBookingForTelecaller(supabaseAdmin, {
     leadId: String(updated.id),
