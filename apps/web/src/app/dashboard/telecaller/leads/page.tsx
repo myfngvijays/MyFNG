@@ -36,6 +36,7 @@ import {
   Phone,
   Search,
   ArrowRightLeft,
+  Copy,
   Bell,
   Loader2,
   X,
@@ -64,6 +65,8 @@ import ResizableTelecallerLeadDrawer from '@/components/telecaller/crm/Resizable
 import { leadSourceTag, type LeadSourceKind, type LeadSourceTag } from '@/lib/telecaller/leadSourceTag';
 import BookingPriceCard from '@/components/telecaller/crm/BookingPriceCard';
 import { crmFetch } from '@/lib/telecaller/crmFetch';
+import { buildLeadShareClipboardText, DEFAULT_LEADSHARE_TEMPLATE } from '@/lib/telecaller/leadShareText';
+import toast from 'react-hot-toast';
 
 const BOOKING_ROW_BG = '#FEF3C7';
 
@@ -679,6 +682,7 @@ function TelecallerCrmLeadsContent() {
   const [refreshing, setRefreshing] = useState(false);
   const bootedRef = useRef(false);
   const loadGen = useRef(0);
+  const leadShareTemplateRef = useRef(DEFAULT_LEADSHARE_TEMPLATE);
   const [q, setQ] = useState(qParam || '');
   const [appliedQ, setAppliedQ] = useState(qParam || '');
   const [filter, setFilter] = useState(filterParam || 'all');
@@ -1745,6 +1749,26 @@ function TelecallerCrmLeadsContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- debounce on q only
   }, [q, prefsReady]);
 
+  useEffect(() => {
+    void fetch('/api/telecaller/crm/leadshare-template', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((data) => {
+        const t = String(data?.template || '').trim();
+        if (t) leadShareTemplateRef.current = t;
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const copyLeadShare = async (lead: any) => {
+    try {
+      const text = buildLeadShareClipboardText(lead, null, leadShareTemplateRef.current);
+      await navigator.clipboard.writeText(text);
+      toast.success('Leadshare text copied — paste in WhatsApp group');
+    } catch {
+      toast.error('Could not copy. Try again.');
+    }
+  };
+
   const openShare = async (lead: any) => {
     setShareLead(lead);
     try {
@@ -2809,7 +2833,7 @@ function TelecallerCrmLeadsContent() {
                         {showCol('actions') ? (
                           <td
                             className="border-b border-slate-100 px-2 py-2 align-middle"
-                            style={{ width: 268, backgroundColor: rowBg }}
+                            style={{ width: 304, backgroundColor: rowBg }}
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="flex flex-nowrap items-center justify-end gap-2">
@@ -2823,9 +2847,23 @@ function TelecallerCrmLeadsContent() {
                                   <WhatsAppIcon className="h-5 w-5 shrink-0" />
                                 </button>
                               ) : null}
-                              <button type="button" onClick={() => openShare(lead)} title="Transfer to another telecaller" aria-label="Transfer to another telecaller" className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#004AAD] px-3 text-xs font-bold text-white shadow-sm hover:bg-[#023D95]">
+                              <button
+                                type="button"
+                                onClick={() => void copyLeadShare(lead)}
+                                title="Copy lead for WhatsApp group"
+                                aria-label="Copy lead for WhatsApp group"
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-[#004AAD] shadow-sm hover:bg-slate-50"
+                              >
+                                <Copy className="h-4 w-4 shrink-0" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openShare(lead)}
+                                title="Transfer to another telecaller"
+                                aria-label="Transfer to another telecaller"
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#004AAD] text-white shadow-sm hover:bg-[#023D95]"
+                              >
                                 <ArrowRightLeft className="h-4 w-4 shrink-0" />
-                                Transfer
                               </button>
                             </div>
                           </td>
@@ -2966,11 +3004,19 @@ function TelecallerCrmLeadsContent() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => openShare(lead)}
-                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-blue-50 px-2 py-2 text-xs font-bold text-[#004AAD]"
+                        onClick={() => void copyLeadShare(lead)}
+                        title="Copy lead for WhatsApp group"
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-[#004AAD]"
                       >
-                        <ArrowRightLeft className="h-3.5 w-3.5" />
-                        Transfer
+                        <Copy className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openShare(lead)}
+                        title="Transfer"
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#004AAD] text-white"
+                      >
+                        <ArrowRightLeft className="h-4 w-4" />
                       </button>
                     </div>
                   </div>

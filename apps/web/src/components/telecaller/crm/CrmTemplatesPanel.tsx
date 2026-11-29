@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { Copy, Loader2, MessageSquare, Phone } from 'lucide-react';
+import { ClipboardList, Copy, Loader2, MessageSquare, Phone } from 'lucide-react';
+import CrmLeadShareTemplateEditor from '@/components/telecaller/crm/CrmLeadShareTemplateEditor';
 import toast from 'react-hot-toast';
 import { createClient } from '@/lib/supabase/client';
 import ToggleSwitch from '@/components/shared/ToggleSwitch';
@@ -51,8 +52,12 @@ export default function CrmTemplatesPanel({ basePath: _basePath }: { basePath: s
   const searchParams = useSearchParams();
   const tabParam = String(searchParams.get('tab') || '').toLowerCase();
   const [scriptLang, setScriptLang] = useState<'hi' | 'en'>('hi');
-  const [tab, setTab] = useState<'scripts' | 'whatsapp'>(
-    showWhatsAppTemplatesTab && tabParam === 'whatsapp' ? 'whatsapp' : 'scripts',
+  const [tab, setTab] = useState<'scripts' | 'whatsapp' | 'leadshare'>(
+    showWhatsAppTemplatesTab && tabParam === 'leadshare'
+      ? 'leadshare'
+      : showWhatsAppTemplatesTab && tabParam === 'whatsapp'
+        ? 'whatsapp'
+        : 'scripts',
   );
   const [scripts, setScripts] = useState<ScriptRow[]>([]);
   const [templates, setTemplates] = useState<WaTemplate[]>([]);
@@ -66,7 +71,8 @@ export default function CrmTemplatesPanel({ basePath: _basePath }: { basePath: s
       setTab('scripts');
       return;
     }
-    if (tabParam === 'whatsapp') setTab('whatsapp');
+    if (tabParam === 'leadshare') setTab('leadshare');
+    else if (tabParam === 'whatsapp') setTab('whatsapp');
     else if (tabParam === 'scripts') setTab('scripts');
   }, [tabParam, showWhatsAppTemplatesTab]);
 
@@ -202,6 +208,7 @@ export default function CrmTemplatesPanel({ basePath: _basePath }: { basePath: s
             ? ([
                 { id: 'scripts' as const, label: 'Call scripts', icon: Phone },
                 { id: 'whatsapp' as const, label: 'WhatsApp templates', icon: MessageSquare },
+                { id: 'leadshare' as const, label: 'Leadshare (copy)', icon: ClipboardList },
               ] as const)
             : ([{ id: 'scripts' as const, label: 'Call scripts', icon: Phone }] as const)
         ).map((t) => (
@@ -227,7 +234,9 @@ export default function CrmTemplatesPanel({ basePath: _basePath }: { basePath: s
         </div>
       ) : null}
 
-      {loading ? (
+      {tab === 'leadshare' && showWhatsAppTemplatesTab ? (
+        <CrmLeadShareTemplateEditor />
+      ) : loading ? (
         <div className="flex items-center gap-2 text-slate-500 py-16 justify-center">
           <Loader2 className="h-5 w-5 animate-spin" />
           Loading…

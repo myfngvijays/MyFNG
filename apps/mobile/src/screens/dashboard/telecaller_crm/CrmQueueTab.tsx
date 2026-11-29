@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -34,6 +34,8 @@ import {
   saveTelecallerCrmFilterPrefs,
 } from '../../../lib/crmFilterPrefs';
 import { CRM_LEADS_LIST_POLL_MS } from '../../../lib/crmPollIntervals';
+import { buildLeadShareClipboardText, DEFAULT_LEADSHARE_TEMPLATE } from '../../../lib/leadShareText';
+import * as Clipboard from 'expo-clipboard';
 import { leadStatusCardColors, leadStatusKpiColors, statusAccentColor } from '../../../lib/telecaller/leadStatusColors';
 import { mergeCrmStatusFilters } from '../../../lib/telecaller/crmStatusFilters';
 import { leadMatchesCrmQueueFilter, splitCrmStatusFilter } from '../../../lib/telecaller/crmLeadFilters';
@@ -267,6 +269,7 @@ export default function CrmQueueTab({
   const [viewMode, setViewMode] = useState<'list' | 'chart'>('list');
   const [viewName, setViewName] = useState('');
   const [savingView, setSavingView] = useState(false);
+  const leadShareTemplateRef = useRef(DEFAULT_LEADSHARE_TEMPLATE);
 
   const datePreset = datePresetProp ?? datePresetLocal;
   const customStart = customStartProp ?? customStartLocal;
@@ -790,6 +793,25 @@ export default function CrmQueueTab({
         color: ASSIGNEE_COLORS[i % ASSIGNEE_COLORS.length],
       }));
   }, [displayedLeads]);
+
+  useEffect(() => {
+    void apiFetch<{ template?: string }>('/api/telecaller/crm/leadshare-template')
+      .then((data) => {
+        const t = String(data?.template || '').trim();
+        if (t) leadShareTemplateRef.current = t;
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const copyLeadShare = async (lead: any) => {
+    try {
+      const text = buildLeadShareClipboardText(lead, null, leadShareTemplateRef.current);
+      await Clipboard.setStringAsync(text);
+      Alert.alert('Copied', 'Leadshare text copied — paste in WhatsApp group');
+    } catch {
+      Alert.alert('Copy failed', 'Try again');
+    }
+  };
 
   const openShare = async (lead: any) => {
     setShareLead(lead);
@@ -1583,6 +1605,13 @@ export default function CrmQueueTab({
                     accessibilityLabel="Open"
                   >
                     <Ionicons name="open-outline" size={15} color={COLORS.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.iconAct}
+                    onPress={() => void copyLeadShare(item)}
+                    accessibilityLabel="Copy lead for WhatsApp group"
+                  >
+                    <Ionicons name="copy-outline" size={15} color={COLORS.primary} />
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.iconAct}
