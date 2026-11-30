@@ -18,6 +18,7 @@ import {
   checkRecordingFolder,
   NOT_PHONE_FOLDER_MESSAGE,
   RECORDING_FOLDER_PICK_HINT,
+  SAMSUNG_FOLDER_PICKER_BLANK_HINT,
   DEFAULT_RECORDING_FS_PATH,
   loadRecordingSyncHistory,
   queueManualRecordingSync,
@@ -26,6 +27,8 @@ import {
   type RecordingFolder,
   type RecordingSyncHistoryRow,
   type RecordingSyncProgress,
+  RECORDING_OFFICIAL_HOURS_IST,
+  RECORDING_AUTO_INTERVAL_MS,
 } from '../../lib/callRecordingSync';
 import { isFsRecordingUri } from '../../lib/callRecordingSafNative';
 
@@ -84,8 +87,17 @@ function Count({ label, value, color }: { label: string; value: number; color: s
 }
 
 function phaseText(p: RecordingSyncProgress) {
-  if (p.phase === 'listing') return 'Folder padh rahe hain…';
-  if (p.phase === 'checking') return `Files check ho rahi hain… ${p.checked}/${p.scanned}`;
+  if (p.phase === 'listing') {
+    return p.scanned > 500
+      ? `Poora folder scan… ${p.scanned} files (Save path + time range fast hota hai)`
+      : 'Folder padh rahe hain…';
+  }
+  if (p.phase === 'checking') {
+    if (p.scanned > 200 && p.found > 0 && p.found < p.scanned) {
+      return `Time range filter… ${p.found} select · ${p.checked}/${p.scanned} check`;
+    }
+    return `Files check ho rahi hain… ${p.checked}/${p.scanned}`;
+  }
   if (p.phase === 'uploading') {
     return p.found ? `Upload ho raha hai… ${p.processed}/${p.found}` : 'Is time range mein koi recording nahi';
   }
@@ -307,6 +319,7 @@ export default function CallRecordingCard() {
         <View style={styles.suggestRow}>
           <Text style={styles.suggest}>Suggested folder: Internal storage / Recordings / Call</Text>
           <Text style={styles.suggestHint}>{RECORDING_FOLDER_PICK_HINT}</Text>
+          <Text style={styles.samsungBlankHint}>{SAMSUNG_FOLDER_PICKER_BLANK_HINT}</Text>
         </View>
       </View>
 
@@ -377,8 +390,10 @@ export default function CallRecordingCard() {
             {!progress.running && progress.result ? (
               <>
                 <Text style={styles.progressMeta}>
-                  {progress.result.scanned ?? 0} audio files in folder · {progress.result.found ?? 0} in last{' '}
-                  {progress.windowLabel || 'range'}
+                  {progress.result.found ?? 0} recording(s) in {progress.windowLabel || 'range'}
+                  {(progress.result.scanned ?? 0) > (progress.result.found ?? 0) + 50
+                    ? ` · scanned ${progress.result.scanned}`
+                    : ''}
                 </Text>
                 {progress.result.noMatch ? (
                   <Text style={styles.progressMeta}>
@@ -395,7 +410,13 @@ export default function CallRecordingCard() {
         ) : null}
 
         <Text style={styles.lastSync}>
-          {running ? 'Sync chal raha hai — screen band kar sakte hain, background mein chalta rahega.' : `Last synced: ${lastRun ? agoLabel(lastRun.at) : '—'}`}
+          {running
+            ? 'Sync chal raha hai — screen band kar sakte hain, background mein chalta rahega.'
+            : `Last synced: ${lastRun ? agoLabel(lastRun.at) : '—'}`}
+        </Text>
+        <Text style={styles.autoDailyHint}>
+          Auto sync: har {Math.round(RECORDING_AUTO_INTERVAL_MS / 60_000)} min ({RECORDING_OFFICIAL_HOURS_IST} IST, app
+          open). 7pm–9am band — subah 9 baje app khulte hi raat / subah ki calls catch-up.
         </Text>
       </View>
 
@@ -639,6 +660,16 @@ const styles = StyleSheet.create({
   },
   suggest: { color: '#7C3AED', fontSize: 13, fontWeight: '600' },
   suggestHint: { marginTop: 8, color: '#64748B', fontSize: 12, fontWeight: '600', lineHeight: 17 },
+  samsungBlankHint: {
+    marginTop: 8,
+    color: '#92400E',
+    fontSize: 12,
+    fontWeight: '700',
+    lineHeight: 17,
+    backgroundColor: '#FFFBEB',
+    padding: 10,
+    borderRadius: 10,
+  },
   syncBar: {
     backgroundColor: '#fff',
     borderRadius: 18,
@@ -680,6 +711,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#F1F5F9',
   },
   lastSync: { marginTop: 8, textAlign: 'center', color: '#94A3B8', fontSize: 12 },
+  autoDailyHint: {
+    marginTop: 6,
+    textAlign: 'center',
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 15,
+    paddingHorizontal: 8,
+  },
   historyCard: {
     backgroundColor: '#fff',
     borderRadius: 16,

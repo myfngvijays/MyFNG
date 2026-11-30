@@ -4,7 +4,7 @@ export type NativeSafPickResult = { granted: boolean; directoryUri: string } | n
 
 export type NativeSafCheckResult = { ok: boolean; audio: number; error?: string };
 
-export type NativeSafAudioEntry = { uri: string; name: string };
+export type NativeSafAudioEntry = { uri: string; name: string; lastModified?: number };
 
 type CallRecordingSafModule = {
   pickFolder: (initialRelPath: string | null) => Promise<NativeSafPickResult>;
@@ -13,6 +13,7 @@ type CallRecordingSafModule = {
   normalizeFsPath: (input: string) => Promise<string>;
   checkFsPath: (path: string) => Promise<NativeSafCheckResult>;
   listAudioFromFsPath: (path: string) => Promise<NativeSafAudioEntry[]>;
+  listAudioFromFsPathSince: (path: string, sinceMs: number) => Promise<NativeSafAudioEntry[]>;
 };
 
 const mod = NativeModules.MyFNGCallRecordingSaf as CallRecordingSafModule | undefined;
@@ -63,4 +64,9 @@ export async function nativeCheckFsPath(path: string) {
 export async function nativeListAudioFromFsPath(path: string) {
   if (!mod?.listAudioFromFsPath) return null;
   return mod.listAudioFromFsPath(path);
+}
+
+export async function nativeListAudioFromFsPathSince(path: string, sinceMs: number) {
+  if (!mod?.listAudioFromFsPathSince) return null;
+  return mod.listAudioFromFsPathSince(path, sinceMs);
 }

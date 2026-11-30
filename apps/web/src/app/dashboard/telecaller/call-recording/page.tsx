@@ -90,6 +90,10 @@ export default function CallRecordingPage() {
             Samsung: Google Drive mat chunein — phone par <strong>My Files → Recordings → Call</strong>, ya neeche path
             save karein.
           </p>
+          <p className="border-t border-slate-100 px-4 py-3 text-xs font-semibold text-amber-800 bg-amber-50">
+            Samsung par folder picker ke andar <strong>blank</strong> dikhna normal hai — system wahan files list nahi
+            karta. <strong>Use this folder</strong> → Allow, ya phone par <strong>Save path: Recordings/Call</strong>.
+          </p>
 
           <div className="border-t border-slate-100 px-4 py-4">
             <p className="text-sm font-bold text-slate-800">Path save (phone par sync ke liye)</p>
@@ -122,7 +126,8 @@ export default function CallRecordingPage() {
           <p className="mt-3 text-center text-sm font-semibold text-emerald-700">{toast}</p>
         ) : (
           <p className="mt-3 text-center text-sm text-slate-500">
-            Select folder aur Sync phone app (Call Recording) par hain.
+            Select folder aur Sync phone app (Call Recording) par hain. Partner app: manual sync time-range par; auto har
+            30 min (9am–7pm IST). 7pm–9am auto band — subah 9 baje app on par catch-up.
           </p>
         )}
       </div>

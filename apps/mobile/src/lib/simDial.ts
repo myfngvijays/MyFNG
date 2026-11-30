@@ -8,11 +8,17 @@ const HANDLED_DIAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // Push + poll can both deliver the same Call. After this, a repeat (e.g. the
 // old notification Firebase hands back on a cold start) must not reopen the lead.
 const REPEAT_REOPEN_MS = 2 * 60 * 1000;
+const PHONE_DIAL_COOLDOWN_MS = 120_000;
+const POLL_AFTER_PUSH_MS = 15_000;
 
 let lastKey = '';
 let lastAt = 0;
 let lastOpenedLeadId = '';
 let lastDialAt = 0;
+let lastDialedPhone = '';
+let lastDialedPhoneAt = 0;
+let lastPushPhone = '';
+let lastPushAt = 0;
 /** Same push + poll can arrive together — block concurrent handleSimDialPush for one dial. */
 const dialInFlight = new Set<string>();
 
@@ -85,9 +91,35 @@ export async function handleSimDialPush(data?: Record<string, unknown> | null): 
   const leadId = String(data?.lead_id || '').trim();
   const callLogId = String(data?.call_log_id || '').trim();
   const key = callLogId || `${phone}:${leadId}`;
+  const phoneLock = `phone:${phone}`;
   const now = Date.now();
 
-  if (dialInFlight.has(key)) return;
+  if (dialInFlight.has(key) || dialInFlight.has(phoneLock)) return;
+
+  if (
+    phone === lastDialedPhone &&
+    now - lastDialedPhoneAt < PHONE_DIAL_COOLDOWN_MS
+  ) {
+    if (leadId) {
+      lastOpenedLeadId = leadId;
+      requestOpenCrmLead(leadId);
+    }
+    if (callLogId) void ackDial(callLogId);
+    return;
+  }
+
+  const fromPoll = Boolean(data?.verified_pending);
+  if (
+    fromPoll &&
+    phone === lastPushPhone &&
+    now - lastPushAt < POLL_AFTER_PUSH_MS
+  ) {
+    if (callLogId) {
+      const prior = await wasDialHandled(callLogId);
+      if (prior) return;
+    }
+    return;
+  }
 
   if (callLogId) {
     const prior = await wasDialHandled(callLogId);
@@ -118,7 +150,12 @@ export async function handleSimDialPush(data?: Record<string, unknown> | null): 
   }
 
   dialInFlight.add(key);
+  dialInFlight.add(phoneLock);
   try {
+    if (!fromPoll) {
+      lastPushPhone = phone;
+      lastPushAt = now;
+    }
     lastKey = key;
     lastAt = now;
     lastDialAt = now;
@@ -126,12 +163,17 @@ export async function handleSimDialPush(data?: Record<string, unknown> | null): 
       lastOpenedLeadId = leadId;
       requestOpenCrmLead(leadId);
     }
-    if (callLogId) await markDialHandled(callLogId, leadId);
+    if (callLogId) {
+      await markDialHandled(callLogId, leadId);
+      await ackDial(callLogId);
+    }
     await new Promise((resolve) => setTimeout(resolve, 150));
     await placePhoneCall(phone);
-    if (callLogId) await ackDial(callLogId);
+    lastDialedPhone = phone;
+    lastDialedPhoneAt = now;
   } finally {
     dialInFlight.delete(key);
+    dialInFlight.delete(phoneLock);
   }
 }
 

@@ -54,26 +54,26 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
     customerName = String((lead as { customer_name?: string } | null)?.customer_name || '');
   }
 
-  const pendingCutoff = new Date(Date.now() - 45_000).toISOString();
+  const activeCutoff = new Date(Date.now() - 120_000).toISOString();
   let callLogId: string | null = null;
-  let reusedPending = false;
+  let reusedActive = false;
 
-  const { data: pendingRow } = await supabaseAdmin
+  const { data: activeRow } = await supabaseAdmin
     .from('telecaller_call_logs')
-    .select('id, lead_id')
+    .select('id, lead_id, call_status')
     .eq('telecaller_id', input.telecallerId)
-    .eq('call_status', 'DEVICE_PENDING')
     .eq('phone_number', to)
-    .gte('created_at', pendingCutoff)
+    .in('call_status', ['DEVICE_PENDING', 'RINGING'])
+    .gte('created_at', activeCutoff)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
 
-  if (pendingRow?.id && !input.alreadyDialed) {
-    callLogId = String(pendingRow.id);
-    reusedPending = true;
-    if (!leadId && pendingRow.lead_id) {
-      leadId = String(pendingRow.lead_id);
+  if (activeRow?.id && !input.alreadyDialed) {
+    callLogId = String(activeRow.id);
+    reusedActive = true;
+    if (!leadId && activeRow.lead_id) {
+      leadId = String(activeRow.lead_id);
     }
   } else if (leadId) {
     const { data: inserted } = await supabaseAdmin
@@ -98,11 +98,14 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
     return { ok: true, callLogId, message: 'Opening the phone dialer' };
   }
 
-  if (reusedPending) {
+  if (reusedActive) {
     return {
       ok: true,
       callLogId,
-      message: 'Call is already on your phone — open the MyFNG app if you do not see it.',
+      message:
+        activeRow?.call_status === 'RINGING'
+          ? 'This number was just dialed from your phone. Wait a moment before calling again.'
+          : 'Call is already on your phone — open the MyFNG app if you do not see it.',
     };
   }
 

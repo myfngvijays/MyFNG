@@ -4,11 +4,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import Navbar from '@/components/landing/Navbar';
 import Footer from '@/components/landing/Footer';
-import { createClient } from '@/lib/supabase/client';
-import LiveStats from '@/components/landing/LiveStats';
+import type { ServiceExplorerItem } from '@/components/landing/ServiceExplorer';
 import AIFeatureBadge from '@/components/landing/AIFeatureBadge';
-import DynamicFOMO from '@/components/landing/DynamicFOMO';
-import ServiceExplorer, { type ServiceExplorerItem } from '@/components/landing/ServiceExplorer';
 import { DEFAULT_SERVICES } from '@/lib/services/catalog';
 import { 
   MessageSquare, 
@@ -47,47 +44,9 @@ import { ChristmasHeroLine, ChristmasSnow, SantaHat, isNewYearPhase, newYearLabe
 
 const AppDownloadSection = dynamic(() => import('@/components/landing/AppDownloadSection'));
 const BookingForm = dynamic(() => import('@/components/landing/BookingForm'), { ssr: false });
-
-function extractLatLngFromMapLink(mapLink?: string | null): { lat: number; lng: number } | null {
-  if (!mapLink) return null;
-  try {
-    const raw = decodeURIComponent(mapLink);
-    const at = raw.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
-    if (at) {
-      const lat = Number(at[1]);
-      const lng = Number(at[2]);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-    }
-    const qp = raw.match(/[?&](?:q|query|ll)=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
-    if (qp) {
-      const lat = Number(qp[1]);
-      const lng = Number(qp[2]);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-    }
-    const center = raw.match(/[?&]center=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
-    if (center) {
-      const lat = Number(center[1]);
-      const lng = Number(center[2]);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
-  const R = 6371;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const lat1 = toRad(a.lat);
-  const lat2 = toRad(b.lat);
-  const s =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
-}
+const LiveStats = dynamic(() => import('@/components/landing/LiveStats'));
+const DynamicFOMO = dynamic(() => import('@/components/landing/DynamicFOMO'));
+const ServiceExplorer = dynamic(() => import('@/components/landing/ServiceExplorer'));
 
 export default function HomePage() {
   const festiveTheme = useFestiveTheme();
@@ -420,47 +379,17 @@ export default function HomePage() {
       try {
         setNearestWorkshopLoading(true);
         setNearestWorkshopDenied(false);
-        const user = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from('workshops')
-          .select('id,name,workshop_name,latitude,longitude,map_link,is_verified,is_active')
-          .eq('is_verified', true)
-          .eq('is_active', true)
-          .limit(500);
-        if (error) throw error;
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const res = await fetch(
+          `/api/public/nearest-workshop?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`,
+        );
         if (cancelled) return;
-
-        type Row = {
-          id: string;
-          name: string;
-          workshop_name: string | null;
-          latitude: number | null;
-          longitude: number | null;
-          map_link: string | null;
-        };
-        const rows = (data as unknown as Row[]) ?? [];
-
-        let best: { km: number; name: string } | null = null;
-        for (const w of rows) {
-          let lat = w.latitude;
-          let lng = w.longitude;
-          if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) {
-            const fromLink = extractLatLngFromMapLink(w.map_link);
-            if (fromLink) {
-              lat = fromLink.lat;
-              lng = fromLink.lng;
-            }
-          }
-          if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-          const km = haversineKm(user, { lat, lng });
-          if (!Number.isFinite(km)) continue;
-          if (!best || km < best.km) best = { km, name: w.workshop_name || w.name };
-        }
-
-        setNearestWorkshopKm(best ? Math.max(0, best.km) : null);
-        setNearestWorkshopName(best?.name ?? null);
+        if (!res.ok) throw new Error('nearest workshop lookup failed');
+        const json = (await res.json()) as { nearest?: { name: string; km: number } | null };
+        const nearest = json.nearest;
+        setNearestWorkshopKm(nearest != null ? nearest.km : null);
+        setNearestWorkshopName(nearest?.name ?? null);
       } catch (e) {
         console.error('Error computing nearest workshop:', e);
       } finally {

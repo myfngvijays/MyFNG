@@ -8,6 +8,7 @@ import {
   nativeCheckRecordingFolder,
   nativeListAudioEntries,
   nativeListAudioFromFsPath,
+  nativeListAudioFromFsPathSince,
   nativeNormalizeFsPath,
   nativePickRecordingFolder,
   normalizeSafTreeUri,
@@ -18,6 +19,15 @@ import {
 const STORE_KEY = 'myfng.telecaller.callRecordingFolder';
 const SYNCED_KEY = 'myfng.telecaller.syncedCallRecordings';
 const SYNC_HISTORY_KEY = 'myfng.telecaller.recordingSyncHistory';
+const AUTO_WATERMARK_KEY = 'myfng.telecaller.recordingAutoWatermark';
+const LAST_AUTO_TICK_KEY = 'myfng.telecaller.recordingAutoTick';
+const MORNING_CATCHUP_DATE_KEY = 'myfng.telecaller.recordingMorningCatchupIstDate';
+
+/** Official telecaller hours (IST) — auto sync only inside this window. */
+export const RECORDING_OFFICIAL_START_HOUR_IST = 9;
+export const RECORDING_OFFICIAL_END_HOUR_IST = 19;
+export const RECORDING_AUTO_INTERVAL_MS = 30 * 60 * 1000;
+export const RECORDING_OFFICIAL_HOURS_IST = '9:00 AM – 7:00 PM';
 const AUDIO = /\.(mp3|m4a|amr|wav|aac|3gp|ogg|mp4)$/i;
 
 export type RecordingSyncHistoryRow = {
@@ -176,6 +186,10 @@ export const NOT_PHONE_FOLDER_MESSAGE =
 
 export const RECORDING_FOLDER_PICK_HINT =
   'Select folder par My Files / phone storage khulega (Drive nahi). Agar Drive dikhe to back karke dubara Select folder dabayein. Ya neeche path likh kar Save path karein — default: Recordings/Call';
+
+/** Samsung folder picker often lists no files (only “choose folder”) — recordings are still on disk. */
+export const SAMSUNG_FOLDER_PICKER_BLANK_HINT =
+  'Samsung: Call folder ke andar picker blank dikhe to normal hai — files yahan list nahi hoti. Neeche "Use this folder" / "Allow" dabayein. Ya seedha Save path → Recordings/Call (zyada reliable).';
 
 function cloudFolderLabel(uri: string) {
   const u = String(uri || '');
@@ -392,6 +406,26 @@ export function isRecordingFolderPickerBusy() {
 
 const SUGGESTED_FOLDER = 'Recordings/Call';
 
+const FS_FALLBACK_PATHS = ['Recordings/Call', 'Recordings/Calls'] as const;
+
+async function trySamsungFsRecordingFallback() {
+  await ensureFsReadPermission();
+  for (const rel of FS_FALLBACK_PATHS) {
+    let abs = rel;
+    if (nativeCallRecordingSafAvailable()) {
+      const normalized = await nativeNormalizeFsPath(rel);
+      if (normalized) abs = normalized;
+    } else {
+      abs = `/storage/emulated/0/${rel.replace(/^\/+/, '')}`;
+    }
+    const verify = await checkRecordingFolder(`fs:${abs}`);
+    if (verify.ok && verify.audio > 0) {
+      return saveRecordingFolderFromPath(rel);
+    }
+  }
+  return null;
+}
+
 export async function pickRecordingFolder() {
   if (Platform.OS !== 'android') {
     throw new Error('Call recording sync sirf Android phone par chalta hai.');
@@ -420,9 +454,13 @@ export async function pickRecordingFolder() {
           'Folder padh nahi paa rahe. Internal storage → Recordings → Call chunein, phir Allow dabayein.',
       );
     }
+    if (verify.audio === 0) {
+      const fsSaved = await trySamsungFsRecordingFallback();
+      if (fsSaved) return fsSaved;
+    }
     const saved = await saveRecordingFolder(directoryUri);
     if (verify.audio === 0) {
-      saved.label = `${saved.label || 'Recording folder'} · abhi 0 file (Call ke andar ho to SYNC chalega)`;
+      saved.label = `${saved.label || 'Recording folder'} · picker mein 0 dikhi — Save path try karein (Recordings/Call)`;
       await AsyncStorage.setItem(STORE_KEY, JSON.stringify(saved));
     }
     return saved;
@@ -519,8 +557,84 @@ function skipNoteOf(reasons: Record<string, number>) {
 type RunOpts = {
   manual: boolean;
   sinceMs?: number;
+  uploadCap?: number;
   onProgress?: (p: Partial<RecordingSyncProgress>) => void;
 };
+
+function istParts(d = new Date()) {
+  const parts: Record<string, string> = {};
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+    .formatToParts(d)
+    .forEach((p) => {
+      if (p.type !== 'literal') parts[p.type] = p.value;
+    });
+  return parts;
+}
+
+async function getAutoWatermark() {
+  const raw = await AsyncStorage.getItem(AUTO_WATERMARK_KEY);
+  const n = raw ? Number(raw) : 0;
+  if (n > 0) return n;
+  const folder = await readFolder();
+  return Number(folder?.autoSince || Date.now());
+}
+
+async function setAutoWatermark(ts: number) {
+  try {
+    await AsyncStorage.setItem(AUTO_WATERMARK_KEY, String(ts));
+  } catch {
+    /* ignore */
+  }
+}
+
+function isOfficialRecordingSyncHours() {
+  const hour = Number(istParts().hour);
+  return hour >= RECORDING_OFFICIAL_START_HOUR_IST && hour < RECORDING_OFFICIAL_END_HOUR_IST;
+}
+
+/** First open each IST day after 9am — picks up 7pm–9am calls missed overnight. */
+async function maybeRunMorningCatchUp() {
+  if (Platform.OS !== 'android' || !isOfficialRecordingSyncHours()) return;
+  const p = istParts();
+  const dateKey = `${p.year}-${p.month}-${p.day}`;
+  if ((await AsyncStorage.getItem(MORNING_CATCHUP_DATE_KEY)) === dateKey) return;
+  const folder = await readFolder();
+  if (!folder?.uri) return;
+  try {
+    await AsyncStorage.setItem(MORNING_CATCHUP_DATE_KEY, dateKey);
+    await AsyncStorage.setItem(LAST_AUTO_TICK_KEY, '0');
+    if (!bgRunning) void runBackgroundSync(false);
+  } catch {
+    /* retry on next foreground */
+  }
+}
+
+/** Every 30 min during 9am–7pm IST while the app is running (7pm–9am = no auto sync). */
+async function maybeRunScheduledAutoSync(allowSoonAfterForeground = false) {
+  if (Platform.OS !== 'android' || !isOfficialRecordingSyncHours()) return;
+  const folder = await readFolder();
+  if (!folder?.uri) return;
+  if (bgRunning) return;
+  const now = Date.now();
+  const lastTick = Number((await AsyncStorage.getItem(LAST_AUTO_TICK_KEY)) || 0);
+  const minGap = RECORDING_AUTO_INTERVAL_MS - 45_000;
+  if (lastTick > 0 && now - lastTick < minGap && !allowSoonAfterForeground) return;
+  if (lastTick > 0 && now - lastTick < 60_000) return;
+  try {
+    await AsyncStorage.setItem(LAST_AUTO_TICK_KEY, String(now));
+    void runBackgroundSync(false);
+  } catch {
+    /* ignore */
+  }
+}
 
 /**
  * One pass over the folder: list → read dates → upload what is in range.
@@ -538,20 +652,41 @@ export async function syncPhoneRecordings(opts: RunOpts = { manual: false }): Pr
   }
   if (!isPhoneStorageFolder(folder.uri)) return { ...out, error: NOT_PHONE_FOLDER_MESSAGE };
 
+  const windowStart = opts.manual
+    ? opts.sinceMs
+      ? Date.now() - opts.sinceMs
+      : 0
+    : Math.max(0, (await getAutoWatermark()) - 120000);
+
   report({ phase: 'listing' });
-  let listed: Array<{ uri: string; name: string }> = [];
+  let listed: Array<{ uri: string; name: string; lastModified?: number }> = [];
+  let usedFsSinceList = false;
   try {
     if (isFsRecordingUri(folder.uri)) {
       const path = folder.fsPath || fsPathFromRecordingUri(folder.uri);
-      const entries = await withTimeout(
-        nativeListAudioFromFsPath(path) ?? Promise.resolve([]),
-        180000,
-        'Folder list karne mein bahut time lag gaya',
-      );
-      listed = (entries || []).map((row) => ({
-        uri: row.uri,
-        name: String(row.name || '').trim() || 'recording.m4a',
-      }));
+      if (windowStart > 0 && nativeCallRecordingSafAvailable()) {
+        const entries = await withTimeout(
+          nativeListAudioFromFsPathSince(path, windowStart) ?? Promise.resolve([]),
+          180000,
+          'Folder list karne mein bahut time lag gaya',
+        );
+        listed = (entries || []).map((row) => ({
+          uri: row.uri,
+          name: String(row.name || '').trim() || 'recording.m4a',
+          lastModified: row.lastModified,
+        }));
+        usedFsSinceList = true;
+      } else {
+        const entries = await withTimeout(
+          nativeListAudioFromFsPath(path) ?? Promise.resolve([]),
+          180000,
+          'Folder list karne mein bahut time lag gaya',
+        );
+        listed = (entries || []).map((row) => ({
+          uri: row.uri,
+          name: String(row.name || '').trim() || 'recording.m4a',
+        }));
+      }
     } else {
       const treeUri = normalizeSafTreeUri(folder.uri);
       if (nativeCallRecordingSafAvailable()) {
@@ -591,13 +726,6 @@ export async function syncPhoneRecordings(opts: RunOpts = { manual: false }): Pr
   out.scanned = audio.length;
   report({ phase: 'checking', scanned: audio.length, checked: 0 });
 
-  const windowStart = opts.manual
-    ? opts.sinceMs
-      ? Date.now() - opts.sinceMs
-      : 0
-    : Math.max(0, folder.autoSince - 120000);
-
-  // Read file dates (cached) in small parallel batches.
   const inWindow: Array<{ uri: string; name: string; recordedAt: number; size: number }> = [];
   const BATCH = 16;
   for (let i = 0; i < audio.length; i += BATCH) {
@@ -605,9 +733,15 @@ export async function syncPhoneRecordings(opts: RunOpts = { manual: false }): Pr
     const metas = await Promise.all(slice.map((row) => fileMeta(row.uri)));
     slice.forEach((row, k) => {
       const m = metas[k];
-      if (m.recordedAt && m.recordedAt >= windowStart) inWindow.push({ uri: row.uri, name: row.name, ...m });
+      const recordedAt = row.lastModified ?? m.recordedAt;
+      if (recordedAt && recordedAt >= windowStart) {
+        inWindow.push({ uri: row.uri, name: row.name, recordedAt, size: m.size });
+      }
     });
     report({ checked: Math.min(audio.length, i + BATCH), found: inWindow.length });
+  }
+  if (usedFsSinceList && opts.manual && opts.sinceMs) {
+    report({ phase: 'checking', scanned: audio.length, checked: audio.length, found: inWindow.length });
   }
   inWindow.sort((a, b) => b.recordedAt - a.recordedAt);
   out.found = inWindow.length;
@@ -619,7 +753,7 @@ export async function syncPhoneRecordings(opts: RunOpts = { manual: false }): Pr
     reasons[key] = (reasons[key] || 0) + 1;
   };
   const failReasons: Record<string, number> = {};
-  const uploadCap = opts.manual ? 300 : 8;
+  const uploadCap = opts.uploadCap ?? (opts.manual ? 300 : 24);
   let attempts = 0;
   let failStreak = 0;
   let processed = 0;
@@ -706,6 +840,9 @@ export async function syncPhoneRecordings(opts: RunOpts = { manual: false }): Pr
       .map(([why, n]) => `${n} failed: ${why}`)
       .join(' · ');
   }
+  if (!opts.manual && (out.uploaded > 0 || out.found > 0 || out.skipped > 0)) {
+    await setAutoWatermark(Date.now());
+  }
   return out;
 }
 
@@ -713,9 +850,14 @@ let listeners = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
 let appStateSub: { remove: () => void } | null = null;
 let bgRunning = false;
-let manualJob: { sinceMs?: number; windowLabel?: string } | null = null;
+let manualJob: { sinceMs?: number; windowLabel?: string; uploadCap?: number } | null = null;
 
-async function runBackgroundSync(manual: boolean, sinceMs?: number, windowLabel?: string) {
+async function runBackgroundSync(
+  manual: boolean,
+  sinceMs?: number,
+  windowLabel?: string,
+  uploadCap?: number,
+) {
   if (bgRunning) return;
   bgRunning = true;
   const startedAt = Date.now();
@@ -740,6 +882,7 @@ async function runBackgroundSync(manual: boolean, sinceMs?: number, windowLabel?
     result = await syncPhoneRecordings({
       manual,
       sinceMs: manual ? sinceMs : undefined,
+      uploadCap,
       onProgress: (patch) => {
         live = { ...live, ...patch };
         if (manual) emitProgress(live);
@@ -772,7 +915,7 @@ async function runBackgroundSync(manual: boolean, sinceMs?: number, windowLabel?
           failed: result.failed,
           skipNote: result.skipNote,
           error: result.error,
-          windowLabel: manual ? windowLabel : 'Auto',
+          windowLabel: manual ? windowLabel : `Auto · ${RECORDING_OFFICIAL_HOURS_IST}`,
           durationMs: Date.now() - startedAt,
         });
         if (manual) emitProgress({ ...live, ...result, running: false, phase: 'done', result: row });
@@ -784,19 +927,19 @@ async function runBackgroundSync(manual: boolean, sinceMs?: number, windowLabel?
       if (manualJob) {
         const job = manualJob;
         manualJob = null;
-        void runBackgroundSync(true, job.sinceMs, job.windowLabel);
+        void runBackgroundSync(true, job.sinceMs, job.windowLabel, job.uploadCap);
       }
     }
   }
 }
 
 /** Queue a manual sync — UI stays responsive; progress via subscribeRecordingSyncProgress. */
-export function queueManualRecordingSync(opts: { sinceMs?: number; windowLabel?: string }) {
+export function queueManualRecordingSync(opts: { sinceMs?: number; windowLabel?: string; uploadCap?: number }) {
   if (bgRunning) {
     manualJob = opts;
     return 'queued' as const;
   }
-  void runBackgroundSync(true, opts.sinceMs, opts.windowLabel);
+  void runBackgroundSync(true, opts.sinceMs, opts.windowLabel, opts.uploadCap);
   return 'started' as const;
 }
 
@@ -807,12 +950,16 @@ export function isRecordingSyncRunning() {
 export function startPhoneRecordingAutoSync() {
   listeners += 1;
   if (Platform.OS === 'android' && !timer) {
-    void runBackgroundSync(false);
+    void maybeRunMorningCatchUp();
+    void maybeRunScheduledAutoSync(true);
     timer = setInterval(() => {
-      void runBackgroundSync(false);
-    }, 90_000);
+      void maybeRunScheduledAutoSync(false);
+    }, 60_000);
     appStateSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void runBackgroundSync(false);
+      if (state === 'active') {
+        void maybeRunMorningCatchUp();
+        void maybeRunScheduledAutoSync(true);
+      }
     });
   }
   return () => {

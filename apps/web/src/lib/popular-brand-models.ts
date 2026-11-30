@@ -13,6 +13,27 @@ export type BrandModelCard = {
   bookUrl: string;
 };
 
+/** API / client payload — no candidate array (smaller HTML & JSON). */
+export type PublicBrandModelCard = {
+  id: string;
+  displayName: string;
+  fullDisplayName: string;
+  imageUrl: string;
+  fallbackImageUrl?: string;
+  bookUrl: string;
+};
+
+export function toPublicBrandModelCards(cards: BrandModelCard[]): PublicBrandModelCard[] {
+  return cards.map((card) => ({
+    id: card.id,
+    displayName: card.displayName,
+    fullDisplayName: card.fullDisplayName,
+    imageUrl: card.imageUrl,
+    fallbackImageUrl: card.imageCandidates[1] || card.imageCandidates[card.imageCandidates.length - 1],
+    bookUrl: card.bookUrl,
+  }));
+}
+
 const DISPLAY_DB_ALIASES: Record<string, string[]> = {
   Brezza: ['vitara brezza', 'brezza'],
   Ignis: ['ignis'],

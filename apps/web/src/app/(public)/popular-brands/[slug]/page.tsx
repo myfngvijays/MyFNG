@@ -1,3 +1,4 @@
+import dynamic from 'next/dynamic';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -14,15 +15,15 @@ import {
 } from 'lucide-react';
 import Navbar from '@/components/landing/Navbar';
 import Footer from '@/components/landing/Footer';
-import AppDownloadSection from '@/components/landing/AppDownloadSection';
 import AIFeatureBadge from '@/components/landing/AIFeatureBadge';
 import BrandModelGrid from '@/components/popular-brands/BrandModelGrid';
 import BrandFaqSection from '@/components/popular-brands/BrandFaqSection';
-import BrandReviewsMarquee from '@/components/popular-brands/BrandReviewsMarquee';
-import PeriodicServicePackages from '@/components/workshop/PeriodicServicePackages';
 import { getPopularBrandBySlug, POPULAR_BRAND_PAGES } from '@/lib/popular-brands';
-import { fetchBrandModelCards } from '@/lib/popular-brand-models';
 import { DEFAULT_SERVICES, INTERNAL_SLUG_TO_MARKETING } from '@/lib/services/catalog';
+
+const AppDownloadSection = dynamic(() => import('@/components/landing/AppDownloadSection'));
+const BrandReviewsMarquee = dynamic(() => import('@/components/popular-brands/BrandReviewsMarquee'));
+const PeriodicServicePackages = dynamic(() => import('@/components/workshop/PeriodicServicePackages'));
 
 export function generateStaticParams() {
   return POPULAR_BRAND_PAGES.map((brand) => ({ slug: brand.slug }));
@@ -59,8 +60,14 @@ export default async function PopularBrandPage({ params }: { params: Promise<{ s
   const brand = getPopularBrandBySlug(slug);
   if (!brand) notFound();
 
-  const modelCards = await fetchBrandModelCards(brand);
-  const otherServices = DEFAULT_SERVICES.filter((service) => service.slug !== 'periodic-service');
+  const otherServices = DEFAULT_SERVICES.filter((service) => service.slug !== 'periodic-service').map((service) => ({
+    slug: service.slug,
+    title: service.title,
+    description: service.description,
+    duration: service.duration,
+    iconImage: service.iconImage,
+    marketingSlug: INTERNAL_SLUG_TO_MARKETING[service.slug],
+  }));
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-background-grey pb-4 font-poppins lg:pb-0">
@@ -154,7 +161,7 @@ export default async function PopularBrandPage({ params }: { params: Promise<{ s
             title={`Popular ${brand.name} Models We Service`}
             subtitle="Tap your model to book service — your car will be pre-selected on the booking page."
           />
-          <BrandModelGrid brandName={brand.name} models={modelCards} />
+          <BrandModelGrid brandName={brand.name} brandSlug={slug} />
         </div>
       </section>
 
@@ -173,13 +180,10 @@ export default async function PopularBrandPage({ params }: { params: Promise<{ s
             subtitle="Engine, AC, brakes, clutch, detailing and more — handled at verified MYFNG workshops."
           />
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
-            {otherServices.map((service) => {
-              const marketingSlug = INTERNAL_SLUG_TO_MARKETING[service.slug];
-              const IconComponent = service.icon;
-              return (
+            {otherServices.map((service) => (
                 <Link
                   key={service.slug}
-                  href={`/car-services/${marketingSlug}`}
+                  href={`/car-services/${service.marketingSlug}`}
                   className="group relative flex h-full flex-col overflow-hidden rounded-2xl border border-gray-100 bg-white p-4 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-brand-primary/30 hover:shadow-xl sm:p-5"
                 >
                   <div className="absolute inset-x-0 top-0 h-1 origin-left scale-x-0 bg-gradient-to-r from-brand-primary to-brand-secondary transition-transform duration-300 group-hover:scale-x-100" />
@@ -192,9 +196,9 @@ export default async function PopularBrandPage({ params }: { params: Promise<{ s
                           className="h-full w-full object-contain"
                           style={{ mixBlendMode: 'darken' }}
                         />
-                      ) : IconComponent ? (
-                        <IconComponent className="h-5 w-5 text-brand-primary" />
-                      ) : null}
+                      ) : (
+                        <Wrench className="h-5 w-5 text-brand-primary" />
+                      )}
                     </div>
                     {service.duration ? (
                       <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[9px] font-bold uppercase text-gray-600">
@@ -211,8 +215,7 @@ export default async function PopularBrandPage({ params }: { params: Promise<{ s
                     <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-1" />
                   </span>
                 </Link>
-              );
-            })}
+            ))}
           </div>
         </div>
       </section>

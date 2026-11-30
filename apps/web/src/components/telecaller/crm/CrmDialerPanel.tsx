@@ -470,28 +470,12 @@ export default function CrmDialerPanel() {
       });
       setCalling(true);
       try {
-        const attempt = () => requestClickToCall({ to, leadId: meta?.leadId });
-        let result = await Promise.race([
-          attempt(),
+        const result = await Promise.race([
+          requestClickToCall({ to, leadId: meta?.leadId }),
           new Promise<{ ok: false; timedOut: true }>((resolve) =>
             setTimeout(() => resolve({ ok: false, timedOut: true }), 32_000),
           ),
         ]);
-
-        if (
-          !('timedOut' in result && result.timedOut) &&
-          !result.ok &&
-          /providers?\s+failed|temporarily|busy|try again/i.test(String(result.error || '')) &&
-          !/missed by agent/i.test(String(result.error || ''))
-        ) {
-          await new Promise((r) => setTimeout(r, 1500));
-          result = await Promise.race([
-            attempt(),
-            new Promise<{ ok: false; timedOut: true }>((resolve) =>
-              setTimeout(() => resolve({ ok: false, timedOut: true }), 32_000),
-            ),
-          ]);
-        }
 
         if ('timedOut' in result && result.timedOut) {
           setActiveCall((prev) =>

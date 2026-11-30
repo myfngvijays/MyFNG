@@ -91,7 +91,12 @@ export async function requestClickToCall(input: {
   try {
     return await inflightClickToCall;
   } finally {
-    inflightClickToCall = null;
-    inflightClickToCallKey = '';
+    // Hold dedupe briefly so double-clicks / panel + lead button do not spawn two pushes.
+    window.setTimeout(() => {
+      if (inflightClickToCallKey === dedupeKey) {
+        inflightClickToCall = null;
+        inflightClickToCallKey = '';
+      }
+    }, 3500);
   }
 }

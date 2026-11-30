@@ -103,7 +103,9 @@ class CallRecordingSafModule(private val ctx: ReactApplicationContext) :
       )
     for (pkg in pkgCandidates) {
       val targeted = Intent(intent).setPackage(pkg)
-      if (targeted.resolveActivity(activity.packageManager, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+      @Suppress("DEPRECATION")
+      val canResolve = targeted.resolveActivity(activity.packageManager) != null
+      if (canResolve) {
         try {
           @Suppress("DEPRECATION")
           activity.startActivityForResult(targeted, PICK_TREE_REQUEST)
@@ -237,7 +239,26 @@ class CallRecordingSafModule(private val ctx: ReactApplicationContext) :
         return
       }
       val rows: WritableArray = Arguments.createArray()
-      collectFsAudio(dir, 0, rows)
+      collectFsAudioSince(dir, 0, 0L, rows)
+      promise.resolve(rows)
+    } catch (e: Throwable) {
+      promise.reject("LIST_FAILED", e.message ?: "Folder list fail")
+    }
+  }
+
+  /** Only audio files with lastModified >= sinceMs (epoch ms). Skips scanning old files on huge Samsung folders. */
+  @ReactMethod
+  fun listAudioFromFsPathSince(pathStr: String, sinceMs: Double, promise: Promise) {
+    try {
+      val dir = resolveFsPath(pathStr)?.let { File(it) }
+        ?: throw IllegalStateException("Galat path")
+      if (!dir.isDirectory || !dir.canRead()) {
+        promise.reject("NO_ACCESS", "Folder padh nahi sakte")
+        return
+      }
+      val since = sinceMs.toLong().coerceAtLeast(0L)
+      val rows: WritableArray = Arguments.createArray()
+      collectFsAudioSince(dir, 0, since, rows)
       promise.resolve(rows)
     } catch (e: Throwable) {
       promise.reject("LIST_FAILED", e.message ?: "Folder list fail")
@@ -272,19 +293,22 @@ class CallRecordingSafModule(private val ctx: ReactApplicationContext) :
     return audio
   }
 
-  private fun collectFsAudio(dir: File, depth: Int, rows: WritableArray) {
+  private fun collectFsAudioSince(dir: File, depth: Int, sinceMs: Long, rows: WritableArray) {
     if (depth > MAX_SCAN_DEPTH) return
     if (!dir.isDirectory || !dir.canRead()) return
     val files = dir.listFiles() ?: return
     for (f in files) {
       if (f.isDirectory) {
-        collectFsAudio(f, depth + 1, rows)
+        collectFsAudioSince(f, depth + 1, sinceMs, rows)
         continue
       }
       if (!f.isFile || !isAudioFileName(f.name)) continue
+      val lm = f.lastModified()
+      if (sinceMs > 0L && lm < sinceMs) continue
       val row: WritableMap = Arguments.createMap()
       row.putString("uri", Uri.fromFile(f).toString())
       row.putString("name", f.name)
+      row.putDouble("lastModified", lm.toDouble())
       rows.pushMap(row)
     }
   }
