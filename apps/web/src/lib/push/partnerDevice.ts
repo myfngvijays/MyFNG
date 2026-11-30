@@ -28,6 +28,26 @@ export function isPartnerStaffDevice(deviceName: string | null | undefined): boo
   );
 }
 
+/** Latest active FCM device is the Partner app — SIM calls are manual only. */
+export async function telecallerUsesPartnerManualDial(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabaseAdmin: any,
+  telecallerId: string,
+): Promise<boolean> {
+  const id = String(telecallerId || '').trim();
+  if (!id) return false;
+  const { data: device } = await supabaseAdmin
+    .from('notification_devices')
+    .select('device_name')
+    .eq('user_id', id)
+    .eq('platform', 'FCM')
+    .eq('is_active', true)
+    .order('last_seen_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return isPartnerStaffDevice((device as { device_name?: string } | null)?.device_name);
+}
+
 export function apnsTopicForStaffDevice(
   deviceName: string | null | undefined,
   defaultIosBundleId: string,

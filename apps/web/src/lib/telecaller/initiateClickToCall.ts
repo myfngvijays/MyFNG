@@ -421,6 +421,22 @@ export async function autoDialFreshLeadIfEnabled(input: {
     return { ok: false, skipped: true, reason: 'telecaller phone missing' };
   }
 
+  const { telecallerUsesPartnerManualDial } = await import('@/lib/push/partnerDevice');
+  if (await telecallerUsesPartnerManualDial(supabaseAdmin, telecallerId)) {
+    if (input.leadId) {
+      try {
+        await clearAutoDialPending(String(input.leadId));
+      } catch {
+        /* ignore */
+      }
+    }
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'partner_manual_dial',
+    };
+  }
+
   return initiateClickToCall({
     to,
     from,

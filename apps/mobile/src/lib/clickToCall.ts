@@ -12,7 +12,7 @@ function normalizePhone10(raw: unknown): string | null {
 
 /**
  * Dial the customer from this phone's SIM, then save the call on the lead.
- * A website Call button does not use this path — the server pushes SIM_DIAL here.
+ * Partner app: only this path places a call (no auto SIM_DIAL / Fresh Smartflo auto-dial).
  */
 export async function clickToCallCustomer(opts: {
   customerPhone: string | null | undefined;

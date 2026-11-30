@@ -8,6 +8,7 @@ import {
   openReturnAfterCallSettings,
 } from '../../lib/phone';
 import { ensureCrmLeadAfterPhoneCall, handleSimDialPush } from '../../lib/simDial';
+import { isPartnerManualCallOnly } from '../../lib/telecallerDialMode';
 
 /**
  * While the CRM app is open, pick up a Call pressed on the website and open
@@ -47,7 +48,7 @@ export default function PhoneDialWatcher() {
     let stopped = false;
 
     const tick = async () => {
-      if (stopped || AppState.currentState !== 'active') return;
+      if (stopped || AppState.currentState !== 'active' || isPartnerManualCallOnly()) return;
       try {
         const json = await apiFetch<{
           pending?: { id?: string; lead_id?: string; phone?: string } | null;

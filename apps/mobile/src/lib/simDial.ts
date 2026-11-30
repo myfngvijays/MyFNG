@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 import { placePhoneCall } from './phone';
 import { requestOpenCrmLead } from '../components/telecaller/IncomingCallLeadOverlay';
+import { isPartnerManualCallOnly } from './telecallerDialMode';
 
 const HANDLED_DIALS_KEY = 'myfng.telecaller.handledPhoneDials';
 const HANDLED_DIAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -168,6 +169,9 @@ export async function handleSimDialPush(data?: Record<string, unknown> | null): 
       await ackDial(callLogId);
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
+    if (isPartnerManualCallOnly()) {
+      return;
+    }
     await placePhoneCall(phone);
     lastDialedPhone = phone;
     lastDialedPhoneAt = now;
