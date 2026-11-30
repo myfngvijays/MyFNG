@@ -19,6 +19,17 @@ import ViewCounter from '@/components/blog/ViewCounter';
 
 export const revalidate = 120;
 
+/** Full S3/HTTPS URLs skip next/image so view-source does not get a giant `imagesrcset` preload. */
+function NewsHeroImage({ src, alt }: { src: string; alt: string }) {
+  if (/^https?:\/\//i.test(src.trim())) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={src} alt={alt} className="absolute inset-0 h-full w-full object-cover" loading="eager" decoding="async" />
+    );
+  }
+  return <Image src={src} alt={alt} fill className="object-cover" sizes="(max-width: 768px) 100vw, 768px" />;
+}
+
 function storyDate(value?: string | null) {
   return formatNewsArticleWhen(value);
 }
@@ -170,7 +181,7 @@ export default async function AutomobileNewsArticlePage({
         {article.image ? (
           <figure className="mt-6">
             <div className="relative aspect-[16/10] overflow-hidden bg-[#e8eef6]">
-              <Image src={article.image} alt={article.title} fill className="object-cover" priority sizes="768px" />
+              <NewsHeroImage src={article.image} alt={article.title} />
             </div>
             {photoCaption ? <figcaption className="mt-2 text-xs leading-5 text-[#5c6778]">{photoCaption}</figcaption> : null}
           </figure>
