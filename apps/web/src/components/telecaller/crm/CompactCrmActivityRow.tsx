@@ -120,10 +120,16 @@ export default function CompactCrmActivityRow({
     );
   } else if (kind === 'whatsapp') {
     const pricingTag = String(row.meta?.pricing_link_tag || '');
-    const isPricingShare = String(row.meta?.event || '') === 'PRICING_SHARE';
+    const event = String(row.meta?.event || '');
+    const isPricingShare = event === 'PRICING_SHARE';
+    const isPricingView = event === 'PRICING_SHARE_VIEW';
     main = (
       <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-        {isPricingShare && pricingTag ? (
+        {isPricingView ? (
+          <span className="shrink-0 rounded bg-violet-100 px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-violet-900">
+            Link opened
+          </span>
+        ) : isPricingShare && pricingTag ? (
           <span
             className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${
               pricingTag === 'link_expired'
@@ -143,7 +149,7 @@ export default function CompactCrmActivityRow({
           </span>
         )}
         <p className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-900">
-          {isPricingShare ? row.title : compactWhatsappPreview(row.body, row.title)}
+          {isPricingShare || isPricingView ? row.title : compactWhatsappPreview(row.body, row.title)}
         </p>
       </div>
     );

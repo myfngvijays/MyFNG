@@ -18,6 +18,7 @@ import {
 import { buildLeadOwnerSegments, leadOwnerAt } from '@/lib/telecaller/activityOwnerAtTime';
 import {
   buildPricingShareTimelineActivity,
+  buildPricingShareViewTimelineActivity,
   normalizePricingShareUrl,
   pricingSharePublicUrl,
   resolvePricingShareUrlFromMessage,
@@ -268,14 +269,14 @@ export async function GET(request: NextRequest) {
         () =>
           supabaseAdmin
             .from('pricing_share_links')
-            .select('id, slug, expires_at, created_at, lead_id')
+            .select('id, slug, expires_at, created_at, lead_id, view_count, last_viewed_at')
             .in('lead_id', relatedLeadIds)
             .order('created_at', { ascending: false })
             .limit(30),
         () =>
           supabaseAdmin
             .from('pricing_share_links')
-            .select('slug, expires_at, created_at, lead_id')
+            .select('slug, expires_at, created_at, lead_id, view_count, last_viewed_at')
             .in('lead_id', relatedLeadIds)
             .order('created_at', { ascending: false })
             .limit(30),
@@ -723,6 +724,19 @@ export async function GET(request: NextRequest) {
           expiresAt,
           by: null,
         });
+      }
+      const viewCount = Number((row as any).view_count || 0);
+      const viewedAt = String((row as any).last_viewed_at || '').trim();
+      if (slug && viewCount > 0 && viewedAt) {
+        items.push(
+          buildPricingShareViewTimelineActivity({
+            id: `pricing-view-${String((row as any).id || slug)}`,
+            slug,
+            viewedAt,
+            viewCount,
+            expiresAt,
+          }),
+        );
       }
     }
 

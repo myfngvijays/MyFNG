@@ -86,6 +86,53 @@ export type PricingShareTimelineActivity = {
   };
 };
 
+export type PricingShareViewTimelineActivity = {
+  id: string;
+  kind: 'whatsapp';
+  at: string;
+  title: string;
+  body: string;
+  meta: {
+    event: 'PRICING_SHARE_VIEW';
+    pricing_link_tag: 'link_active' | 'link_expired';
+    share_url: string | null;
+    slug: string | null;
+    view_count: number;
+    expires_at: string | null;
+  };
+};
+
+export function buildPricingShareViewTimelineActivity(input: {
+  id: string;
+  slug: string;
+  viewedAt: string;
+  viewCount: number;
+  expiresAt?: string | null;
+}): PricingShareViewTimelineActivity {
+  const slug = String(input.slug || '').trim().toLowerCase();
+  const url = slug ? pricingSharePublicUrl(slug) : '';
+  const expiresAt = String(input.expiresAt || '').trim();
+  const n = Math.max(1, Number(input.viewCount) || 1);
+  const tag = pricingShareLinkTag(expiresAt);
+  const title =
+    n > 1 ? `Customer opened pricing link · ${n}×` : 'Customer opened pricing link';
+  return {
+    id: input.id,
+    kind: 'whatsapp',
+    at: String(input.viewedAt || '').trim() || new Date().toISOString(),
+    title,
+    body: url ? `Pricing link opened\n${url}` : 'Pricing link opened',
+    meta: {
+      event: 'PRICING_SHARE_VIEW',
+      pricing_link_tag: tag,
+      share_url: url || null,
+      slug: slug || null,
+      view_count: n,
+      expires_at: expiresAt || null,
+    },
+  };
+}
+
 export function buildPricingShareTimelineActivity(input: {
   id: string;
   at: string;

@@ -47,7 +47,7 @@ module.exports = ({ config }) => {
     android: {
       ...(base.android || {}),
       package: partner ? 'com.myfng.partner' : base.android && base.android.package,
-      versionCode: partner ? 15 : base.android && base.android.versionCode,
+      versionCode: partner ? 16 : base.android && base.android.versionCode,
       adaptiveIcon: partner
         ? {
             foregroundImage: partnerIcon,
@@ -65,7 +65,7 @@ module.exports = ({ config }) => {
     ios: {
       ...(base.ios || {}),
       bundleIdentifier: partner ? 'com.myfng.partner' : base.ios && base.ios.bundleIdentifier,
-      buildNumber: partner ? '15' : base.ios && base.ios.buildNumber,
+      buildNumber: partner ? '16' : base.ios && base.ios.buildNumber,
       config: {
         ...((base.ios && base.ios.config) || {}),
         googleMapsApiKey: googleMapsApiKey,

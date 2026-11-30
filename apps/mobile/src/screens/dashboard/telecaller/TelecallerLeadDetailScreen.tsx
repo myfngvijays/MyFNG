@@ -1469,6 +1469,9 @@ export default function TelecallerLeadDetailScreen({
         item.kind === 'system' ||
         item.kind === 'booking';
       const isWa = item.kind === 'whatsapp';
+      const waEvent = String(item?.meta?.event || '');
+      const isPricingView = waEvent === 'PRICING_SHARE_VIEW';
+      const isPricingShare = waEvent === 'PRICING_SHARE';
       const waInbound = isWa ? whatsappDirectionInbound(String(item.title || ''), item.meta) : false;
       const callSummary = isCall
         ? compactCallSummary({
@@ -1487,6 +1490,8 @@ export default function TelecallerLeadDetailScreen({
         sortAt: String(item.at || ''),
         title: isCall
           ? `${callSummary?.duration || '0s'} · ${callSummary?.statusText || 'CALL'}`
+          : isWa && (isPricingView || isPricingShare)
+            ? String(item.title || (isPricingView ? 'Customer opened pricing link' : 'Pricing link sent'))
           : isWa
             ? `${waInbound ? 'Customer' : 'We sent'} · ${compactWhatsappPreview(String(item.body || ''), String(item.title || ''))}`
             : compactGenericLine(String(item.title || 'Update'), item.body),
@@ -1494,7 +1499,9 @@ export default function TelecallerLeadDetailScreen({
         badgeColor: isCall
           ? getCallStatusColor(item?.meta?.call_status, item?.meta?.outcome)
           : isWa
-            ? waInbound
+            ? isPricingView
+              ? '#EDE9FE'
+              : waInbound
               ? '#D1FAE5'
               : '#E0F2FE'
             : COLORS.orange + '22',
