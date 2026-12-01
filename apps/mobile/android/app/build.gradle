@@ -119,8 +119,8 @@ android {
         partner {
             dimension "variant"
             applicationId "com.myfng.partner"
-            versionCode 16
-            versionName "1.1.5"
+            versionCode 17
+            versionName "1.1.7"
             resValue "string", "app_name", "MyFNG Partner"
             resValue "color", "splashscreen_background", "#021E6F"
         }

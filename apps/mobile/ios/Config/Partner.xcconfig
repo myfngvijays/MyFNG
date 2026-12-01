@@ -1,0 +1,7 @@
+// Use when archiving MyFNG Partner (com.myfng.partner):
+//   APP_VARIANT=partner xcodebuild ... -xcconfig ios/Config/Partner.xcconfig
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIconPartner
+MYFNG_BUNDLE_SUFFIX = partner
+INFOPLIST_KEY_CFBundleDisplayName = MyFNG Partner
+MYFNG_MARKETING_VERSION = 1.1.7
+MYFNG_BUILD_NUMBER = 17

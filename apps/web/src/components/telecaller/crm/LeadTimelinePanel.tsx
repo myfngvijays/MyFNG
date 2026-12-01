@@ -10,7 +10,7 @@ import CompactCrmActivityRow, {
 import { ADMIN_CRM_STATUS_OPTIONS, resolveAdminCrmStatusId } from '@/lib/telecaller/leadDisplayStatus';
 import { looksLikeRingingText } from '@/lib/telecaller/callDisposition';
 import CallReminderForm, { type CallReminderDraft } from '@/components/telecaller/crm/CallReminderForm';
-import { istDateTimeToIso } from '@/lib/telecaller/crmDateRange';
+import { istDateTimeToIso, istHm, istYmd } from '@/lib/telecaller/crmDateRange';
 
 type ProfileHistoryItem = {
   at?: string;
@@ -119,6 +119,13 @@ export default function LeadTimelinePanel({
   const [showAddTask, setShowAddTask] = useState(false);
   const [savingTask, setSavingTask] = useState(false);
   const [taskForm, setTaskForm] = useState<CallReminderDraft>({
+    follow_up_type: 'CALLBACK',
+    scheduled_time: '',
+    reason: '',
+    priority: 'NORMAL',
+  });
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<CallReminderDraft>({
     follow_up_type: 'CALLBACK',
     scheduled_time: '',
     reason: '',
@@ -446,6 +453,67 @@ export default function LeadTimelinePanel({
     }
   };
 
+  const beginEditTask = (t: TaskRow) => {
+    if (editingTaskId === String(t.id)) {
+      setEditingTaskId(null);
+      return;
+    }
+    const when = t.scheduled_time ? new Date(t.scheduled_time) : null;
+    setEditForm({
+      follow_up_type: t.follow_up_type || 'CALLBACK',
+      scheduled_time: when && !Number.isNaN(when.getTime()) ? `${istYmd(when)}T${istHm(when).slice(0, 5)}` : '',
+      reason: t.reason || '',
+      priority: t.priority || 'NORMAL',
+    });
+    setShowAddTask(false);
+    setEditingTaskId(String(t.id));
+  };
+
+  const updateTask = async (t: TaskRow) => {
+    const raw = String(editForm.scheduled_time || '');
+    const scheduledIso = istDateTimeToIso(raw.slice(0, 10), raw.includes('T') ? raw.slice(11, 16) : '');
+    if (!scheduledIso) {
+      alert('Pick due date/time');
+      return;
+    }
+    const moved = Date.parse(scheduledIso) !== Date.parse(String(t.scheduled_time || ''));
+    setSavingTask(true);
+    try {
+      const supabase = createClient();
+      const { data, error } = await (supabase.from('telecaller_follow_ups') as any)
+        .update({
+          follow_up_type: editForm.follow_up_type,
+          scheduled_time: scheduledIso,
+          reason: editForm.reason || null,
+          priority: editForm.priority,
+          // A new time must ring again.
+          ...(moved ? { reminder_sent: false } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', t.id)
+        .select('id');
+      if (error) throw new Error(error.message);
+      // No row back: the reminder belongs to another telecaller, so the database did not change it.
+      if (!data?.length) throw new Error('This reminder belongs to another telecaller, so it was not changed.');
+
+      const nextDue = tasks
+        .filter((x) => x.bucket !== 'closed' && String(x.id) !== String(t.id) && x.scheduled_time)
+        .map((x) => String(x.scheduled_time))
+        .concat(scheduledIso)
+        .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+      const { error: leadError } = await (supabase.from('service_leads') as any)
+        .update({ follow_up_required: true, next_follow_up_at: nextDue })
+        .eq('id', leadId);
+      setEditingTaskId(null);
+      await loadTasks();
+      if (leadError) alert(`Reminder updated, but the follow-up list was not: ${leadError.message}`);
+    } catch (e: any) {
+      alert(e?.message || 'Could not update reminder');
+    } finally {
+      setSavingTask(false);
+    }
+  };
+
   /** Remove a reminder (late / active / closed). Delete; if RLS blocks delete, mark it CANCELLED. */
   const removeTask = async (t: TaskRow) => {
     const what = String(t.follow_up_type || 'Task').replace(/_/g, ' ');
@@ -468,6 +536,7 @@ export default function LeadTimelinePanel({
           .eq('id', leadId);
       }
       setTasks((prev) => prev.filter((x) => String(x.id) !== String(t.id)));
+      if (editingTaskId === String(t.id)) setEditingTaskId(null);
       await loadTasks();
       void loadCalls();
     } catch (e: any) {
@@ -492,7 +561,8 @@ export default function LeadTimelinePanel({
       ) : (
         <ul className="divide-y divide-slate-100 px-1 pb-2">
           {rows.map((t) => (
-            <li key={t.id} className="flex items-start gap-2 px-2 py-2.5">
+            <li key={t.id} className="px-2 py-2.5">
+             <div className="flex items-start gap-2">
               <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold text-slate-800">
@@ -510,6 +580,15 @@ export default function LeadTimelinePanel({
               <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                 {t.status}
               </span>
+              {t.bucket !== 'closed' ? (
+                <button
+                  type="button"
+                  onClick={() => beginEditTask(t)}
+                  className="inline-flex h-6 shrink-0 items-center rounded-lg px-2 text-[11px] font-bold text-[#004AAD] hover:bg-blue-50"
+                >
+                  Modify
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void removeTask(t)}
@@ -524,6 +603,21 @@ export default function LeadTimelinePanel({
                   <X className="h-3.5 w-3.5" />
                 )}
               </button>
+             </div>
+              {editingTaskId === String(t.id) ? (
+                <div className="mt-2">
+                  <CallReminderForm
+                    value={editForm}
+                    onChange={setEditForm}
+                    onSubmit={() => {
+                      if (savingTask) return;
+                      void updateTask(t);
+                    }}
+                    onCancel={() => setEditingTaskId(null)}
+                    submitLabel={savingTask ? 'Saving…' : 'Update reminder'}
+                  />
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -576,7 +670,10 @@ export default function LeadTimelinePanel({
         {tab === 'tasks' ? (
           <button
             type="button"
-            onClick={() => setShowAddTask((v) => !v)}
+            onClick={() => {
+              setEditingTaskId(null);
+              setShowAddTask((v) => !v);
+            }}
             className="inline-flex items-center gap-1 rounded-lg bg-[#004AAD] px-2 py-1 text-[11px] font-bold text-white"
           >
             <Plus className="h-3.5 w-3.5" /> Action

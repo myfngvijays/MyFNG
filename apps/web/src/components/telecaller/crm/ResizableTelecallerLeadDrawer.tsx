@@ -2,14 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
-export const LEAD_DRAWER_WIDTH_KEY = 'myfng:telecaller-lead-drawer-width-px';
+// v2: widths saved before the wider default are not carried over.
+export const LEAD_DRAWER_WIDTH_KEY = 'myfng:telecaller-lead-drawer-width-px-v2';
 
 const MIN_W = 420;
 const LIST_MIN_VISIBLE = 200;
+const DEFAULT_SHARE = 0.73;
 
 export function defaultTelecallerLeadDrawerWidth(viewportW: number) {
-  if (viewportW >= 1536) return Math.min(1360, viewportW - 9 * 16);
-  if (viewportW >= 1100) return viewportW - 7 * 16;
+  if (viewportW >= 1100) return Math.round(viewportW * DEFAULT_SHARE);
   return Math.min(viewportW * 0.96, 1280);
 }
 
@@ -17,7 +18,8 @@ function readStoredDrawerWidth(viewportW: number) {
   if (typeof window === 'undefined') return defaultTelecallerLeadDrawerWidth(viewportW);
   const raw = window.localStorage.getItem(LEAD_DRAWER_WIDTH_KEY);
   const n = Number(raw);
-  if (!Number.isFinite(n)) return defaultTelecallerLeadDrawerWidth(viewportW);
+  // Nothing saved reads as null, and Number(null) is 0, which used to open the narrowest panel.
+  if (!raw || !Number.isFinite(n) || n <= 0) return defaultTelecallerLeadDrawerWidth(viewportW);
   const maxW = Math.max(MIN_W, viewportW - LIST_MIN_VISIBLE);
   return Math.min(maxW, Math.max(MIN_W, n));
 }
@@ -96,7 +98,7 @@ export default function ResizableTelecallerLeadDrawer({
       style={styleWidth != null ? { width: styleWidth, maxWidth: '100vw' } : undefined}
       className={`telecaller-lead-drawer relative z-10 flex h-full min-w-0 max-w-[100vw] flex-col border-l border-gray-200 bg-white shadow-2xl ${
         styleWidth == null
-          ? 'w-full min-[1100px]:w-[calc(100vw-7rem)] min-[1536px]:w-[min(1360px,calc(100vw-9rem))] sm:w-[min(96vw,1280px)]'
+          ? 'w-full sm:w-[min(96vw,1280px)] min-[1100px]:w-[73vw]'
           : 'w-full shrink-0'
       }`}
     >
