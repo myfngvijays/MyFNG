@@ -1,6 +1,6 @@
 import 'server-only';
 import { getFirebaseAdminAppAsync } from '@/lib/firebase/admin';
-import { loadPushFirebaseConfig } from '@/lib/push/firebaseConfigStore';
+import { loadPushFirebaseConfig, type PushFirebaseConfigRecord } from '@/lib/push/firebaseConfigStore';
 import {
   buildFcmDeliveryPolicy,
   filterMessagesForFcmPolicy,
@@ -22,6 +22,8 @@ export type FcmPushMessage = {
   dataOnly?: boolean;
   /** Override APNs topic. Partner app tokens belong to com.myfng.partner. */
   apnsTopic?: string;
+  /** Drop the push if it cannot be delivered within this time. */
+  ttlMs?: number;
 };
 
 export type FcmPlatformDeliveryStats = {
@@ -64,7 +66,11 @@ function emptyPlatformStats(): Record<FcmDeviceOs, FcmPlatformDeliveryStats> {
   };
 }
 
-export async function sendFcmPush(messages: FcmPushMessage[]): Promise<FcmDeliveryResult> {
+export async function sendFcmPush(
+  messages: FcmPushMessage[],
+  /** Already-loaded config, to skip reading it again. */
+  loadedConfig?: PushFirebaseConfigRecord,
+): Promise<FcmDeliveryResult> {
   if (!messages.length) {
     return {
       ok: true,
@@ -77,7 +83,7 @@ export async function sendFcmPush(messages: FcmPushMessage[]): Promise<FcmDelive
     };
   }
 
-  const config = await loadPushFirebaseConfig();
+  const config = loadedConfig || (await loadPushFirebaseConfig());
   const policy = buildFcmDeliveryPolicy(config);
   const deliverable = filterMessagesForFcmPolicy(messages, policy);
 
@@ -142,6 +148,7 @@ export async function sendFcmPush(messages: FcmPushMessage[]): Promise<FcmDelive
           data: dataPayload,
           android: {
             priority: msg.priority === 'high' ? 'high' : 'normal',
+            ...(msg.ttlMs ? { ttl: msg.ttlMs } : {}),
             notification: {
               channelId: androidChannel,
               sound: 'default',
@@ -154,6 +161,9 @@ export async function sendFcmPush(messages: FcmPushMessage[]): Promise<FcmDelive
               'apns-priority': '10',
               'apns-push-type': 'alert',
               'apns-topic': msg.apnsTopic || iosBundleId,
+              ...(msg.ttlMs
+                ? { 'apns-expiration': String(Math.floor((Date.now() + msg.ttlMs) / 1000)) }
+                : {}),
             },
             payload: {
               aps: {

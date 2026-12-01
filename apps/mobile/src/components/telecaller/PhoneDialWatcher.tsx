@@ -8,12 +8,11 @@ import {
   openReturnAfterCallSettings,
 } from '../../lib/phone';
 import { ensureCrmLeadAfterPhoneCall, handleSimDialPush } from '../../lib/simDial';
-import { isPartnerManualCallOnly } from '../../lib/telecallerDialMode';
 
 /**
  * While the CRM app is open, pick up a Call pressed on the website and open
- * that lead plus the phone's line sheet. Push is a backup; this poll is what
- * makes an already-open app react immediately.
+ * that lead (Partner app stops there; it never dials by itself). Push is a
+ * backup; this poll is what makes an already-open app react immediately.
  */
 const RETURN_PROMPT_KEY = 'myfng.telecaller.returnAfterCallPromptAt';
 const RETURN_PROMPT_EVERY_MS = 3 * 24 * 60 * 60 * 1000;
@@ -30,8 +29,8 @@ async function setUpAndroidCalling() {
   if (Date.now() - last < RETURN_PROMPT_EVERY_MS) return;
   await AsyncStorage.setItem(RETURN_PROMPT_KEY, String(Date.now()));
   Alert.alert(
-    'Open MyFNG after every call',
-    'To come back to the lead when a call ends, turn on "Display over other apps" for MyFNG on the next screen.',
+    'Open MyFNG for calls',
+    'To open the lead when you press Call on the website, and to come back to it when a call ends, turn on "Display over other apps" for MyFNG on the next screen.',
     [
       { text: 'Not now', style: 'cancel' },
       { text: 'Turn on', onPress: () => openReturnAfterCallSettings() },
@@ -48,7 +47,7 @@ export default function PhoneDialWatcher() {
     let stopped = false;
 
     const tick = async () => {
-      if (stopped || AppState.currentState !== 'active' || isPartnerManualCallOnly()) return;
+      if (stopped || AppState.currentState !== 'active') return;
       try {
         const json = await apiFetch<{
           pending?: { id?: string; lead_id?: string; phone?: string } | null;

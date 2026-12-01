@@ -4,6 +4,11 @@ import { sendFcmPush } from '@/lib/push/fcmPush';
 import { apnsTopicForStaffDevice } from '@/lib/push/partnerDevice';
 import { loadPushFirebaseConfig } from '@/lib/push/firebaseConfigStore';
 
+/** Same 45s window as /api/telecaller/phone-dial. */
+const PUSH_TTL_MS = 45_000;
+/** Leave a few seconds of that window for the phone to pick the call up. */
+const REUSE_PENDING_MS = 35_000;
+
 type DialPushInput = {
   telecallerId: string;
   to: string;
@@ -33,43 +38,75 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
   let leadId = String(input.leadId || '').trim();
   let customerName = String(input.customerName || '').trim();
 
-  if (!leadId) {
-    const { data: hit } = await supabaseAdmin
-      .from('service_leads')
-      .select('id, customer_name')
-      .or(`customer_phone.eq.${to},customer_phone.eq.91${to},customer_phone.eq.+91${to}`)
-      .order('updated_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (hit?.id) {
-      leadId = String(hit.id);
-      if (!customerName) customerName = String((hit as { customer_name?: string }).customer_name || '');
-    }
-  } else if (!customerName) {
-    const { data: lead } = await supabaseAdmin
-      .from('service_leads')
-      .select('customer_name')
-      .eq('id', leadId)
-      .maybeSingle();
-    customerName = String((lead as { customer_name?: string } | null)?.customer_name || '');
-  }
-
   const activeCutoff = new Date(Date.now() - 120_000).toISOString();
+  const leadLookup = leadId
+    ? customerName || input.alreadyDialed
+      ? Promise.resolve({ data: null })
+      : supabaseAdmin.from('service_leads').select('id, customer_name').eq('id', leadId).maybeSingle()
+    : supabaseAdmin
+        .from('service_leads')
+        .select('id, customer_name')
+        .or(`customer_phone.eq.${to},customer_phone.eq.91${to},customer_phone.eq.+91${to}`)
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+  // The telecaller is waiting for the phone to react: read everything at once.
+  const [leadRes, activeRes, deviceRes, pushConfig] = await Promise.all([
+    leadLookup,
+    supabaseAdmin
+      .from('telecaller_call_logs')
+      .select('id, lead_id, call_status, created_at')
+      .eq('telecaller_id', input.telecallerId)
+      .eq('phone_number', to)
+      .in('call_status', ['DEVICE_PENDING', 'RINGING'])
+      .gte('created_at', activeCutoff)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    input.alreadyDialed
+      ? Promise.resolve({ data: null })
+      : supabaseAdmin
+          .from('notification_devices')
+          .select('token, device_name')
+          .eq('user_id', input.telecallerId)
+          .eq('platform', 'FCM')
+          .eq('is_active', true)
+          .order('last_seen_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+    input.alreadyDialed ? Promise.resolve(undefined) : loadPushFirebaseConfig(),
+  ]);
+
+  const leadHit = leadRes.data as { id?: string; customer_name?: string } | null;
+  if (leadHit?.id) {
+    if (!leadId) leadId = String(leadHit.id);
+    if (!customerName) customerName = String(leadHit.customer_name || '');
+  }
+  const device = deviceRes.data as { token?: string; device_name?: string } | null;
+  const activeRow = activeRes.data as {
+    id?: string;
+    lead_id?: string | null;
+    call_status?: string;
+    created_at?: string;
+  } | null;
+
   let callLogId: string | null = null;
   let reusedActive = false;
+  // A pending row past the phone's window is ignored by the app; start a new one instead.
+  const pendingExpired =
+    activeRow?.call_status === 'DEVICE_PENDING' &&
+    Date.now() - new Date(String(activeRow.created_at)).getTime() > REUSE_PENDING_MS;
 
-  const { data: activeRow } = await supabaseAdmin
-    .from('telecaller_call_logs')
-    .select('id, lead_id, call_status')
-    .eq('telecaller_id', input.telecallerId)
-    .eq('phone_number', to)
-    .in('call_status', ['DEVICE_PENDING', 'RINGING'])
-    .gte('created_at', activeCutoff)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  if (pendingExpired && !input.alreadyDialed) {
+    await supabaseAdmin
+      .from('telecaller_call_logs')
+      .update({ call_status: 'CANCELLED', notes: '[Phone dial] Timed out before the phone app opened' })
+      .eq('id', String(activeRow?.id))
+      .eq('call_status', 'DEVICE_PENDING');
+  }
 
-  if (activeRow?.id && !input.alreadyDialed) {
+  if (activeRow?.id && !pendingExpired && !input.alreadyDialed) {
     callLogId = String(activeRow.id);
     reusedActive = true;
     if (!leadId && activeRow.lead_id) {
@@ -98,40 +135,21 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
     return { ok: true, callLogId, message: 'Opening the phone dialer' };
   }
 
-  if (reusedActive) {
-    return {
-      ok: true,
-      callLogId,
-      message:
-        activeRow?.call_status === 'RINGING'
-          ? 'This number was just dialed from your phone. Wait a moment before calling again.'
-          : 'Call is already on your phone — open the MyFNG app if you do not see it.',
-    };
-  }
-
-  const { data: device } = await supabaseAdmin
-    .from('notification_devices')
-    .select('token, device_name')
-    .eq('user_id', input.telecallerId)
-    .eq('platform', 'FCM')
-    .eq('is_active', true)
-    .order('last_seen_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  const token = String((device as { token?: string } | null)?.token || '');
+  // Pressed again: push the same call again so the app shows its lead. The app knows
+  // this call_log_id, so a repeat only reopens the lead.
+  const token = String(device?.token || '');
   let pushed = false;
-  if (token) {
-    const deviceName = String((device as { device_name?: string } | null)?.device_name || '');
+  if (token && pushConfig) {
+    const deviceName = String(device?.device_name || '');
     const os = /ios|iphone/i.test(deviceName) ? 'ios' : 'android';
-    const pushConfig = await loadPushFirebaseConfig();
     const who = customerName || to;
-    const delivery = await sendFcmPush([
-      {
+    const delivery = await sendFcmPush(
+      [{
         token,
         title: 'Call customer',
         body: `Calling ${who}`,
         priority: 'high',
+        ttlMs: PUSH_TTL_MS,
         os,
         apnsTopic: apnsTopicForStaffDevice(deviceName, pushConfig.ios_bundle_id || 'com.myfng.app'),
         data: {
@@ -141,8 +159,9 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
           customer_name: customerName,
           call_log_id: callLogId || '',
         },
-      },
-    ]);
+      }],
+      pushConfig,
+    );
     pushed = delivery.delivered;
   }
 
@@ -157,6 +176,8 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
   return {
     ok: true,
     callLogId,
-    message: 'Open the MyFNG app. The lead will open and your phone will ask which line to call from.',
+    message: reusedActive
+      ? 'Sent to your phone again. Open the MyFNG app if you do not see the lead.'
+      : 'The lead is opening in the MyFNG app on your phone. Tap Call there.',
   };
 }

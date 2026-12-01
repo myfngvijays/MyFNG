@@ -14,6 +14,7 @@ type DirectCallNative = {
   watchCallEnd: () => void;
   canReturnAfterCall: () => Promise<boolean>;
   openReturnAfterCallSettings: () => void;
+  bringToFront?: () => Promise<boolean>;
 };
 
 function directCallNative(): DirectCallNative | null {
@@ -47,6 +48,15 @@ export async function canReturnAfterCall(): Promise<boolean> {
     return await native.canReturnAfterCall();
   } catch {
     return true;
+  }
+}
+
+/** Android: show MyFNG over whatever is open (needs "Display over other apps"). */
+export async function bringAppToFront(): Promise<boolean> {
+  try {
+    return (await directCallNative()?.bringToFront?.()) === true;
+  } catch {
+    return false;
   }
 }
 

@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
-import { placePhoneCall } from './phone';
+import { bringAppToFront, placePhoneCall } from './phone';
 import { requestOpenCrmLead } from '../components/telecaller/IncomingCallLeadOverlay';
 import { isPartnerManualCallOnly } from './telecallerDialMode';
 
@@ -82,13 +82,66 @@ async function ackDial(callLogId: string) {
   }
 }
 
+function showDialLead(leadId: string) {
+  if (!leadId) return;
+  lastOpenedLeadId = leadId;
+  requestOpenCrmLead(leadId);
+}
+
+/**
+ * Partner app: a web Call shows that lead at once. It never places the call —
+ * the telecaller taps Call. The ack goes out only once the app is on screen.
+ */
+async function openPartnerDialLead(
+  data: Record<string, unknown> | null | undefined,
+  inBackground: boolean,
+): Promise<void> {
+  const leadId = String(data?.lead_id || '').trim();
+  const callLogId = String(data?.call_log_id || '').trim();
+
+  if (inBackground) {
+    // Come forward with the lead ready. PhoneDialWatcher acks when the app is active.
+    showDialLead(leadId);
+    lastDialAt = Date.now();
+    await bringAppToFront();
+    return;
+  }
+
+  const key = callLogId || `${phoneFromDialPush(data)}:${leadId}`;
+  if (dialInFlight.has(key)) return;
+  dialInFlight.add(key);
+  try {
+    const prior = await wasDialHandled(callLogId);
+    if (prior) {
+      // Poll again = the ack did not reach the server. Do not reopen a lead they closed.
+      const repeat = Date.now() - Number(prior.at || 0) < REPEAT_REOPEN_MS;
+      if (repeat && !data?.verified_pending) showDialLead(leadId);
+      if (callLogId) void ackDial(callLogId);
+      return;
+    }
+    showDialLead(leadId);
+    lastDialAt = Date.now();
+    if (callLogId) {
+      await markDialHandled(callLogId, leadId);
+      void ackDial(callLogId);
+    }
+  } finally {
+    dialInFlight.delete(key);
+  }
+}
+
 /**
  * Web clicked Call. Open that lead, then place the call: on Android it rings
  * straight away (CALL_PHONE); on iOS the system asks which line to use.
+ * Partner app only opens the lead (see openPartnerDialLead).
  */
-export async function handleSimDialPush(data?: Record<string, unknown> | null): Promise<void> {
+export async function handleSimDialPush(
+  data?: Record<string, unknown> | null,
+  opts?: { background?: boolean },
+): Promise<void> {
   const phone = phoneFromDialPush(data);
   if (phone.length < 8) return;
+  if (isPartnerManualCallOnly()) return openPartnerDialLead(data, Boolean(opts?.background));
   const leadId = String(data?.lead_id || '').trim();
   const callLogId = String(data?.call_log_id || '').trim();
   const key = callLogId || `${phone}:${leadId}`;
@@ -169,9 +222,6 @@ export async function handleSimDialPush(data?: Record<string, unknown> | null): 
       await ackDial(callLogId);
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
-    if (isPartnerManualCallOnly()) {
-      return;
-    }
     await placePhoneCall(phone);
     lastDialedPhone = phone;
     lastDialedPhoneAt = now;

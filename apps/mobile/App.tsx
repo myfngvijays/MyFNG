@@ -177,6 +177,12 @@ function AppContent() {
       if (!show) setShowSplash(false);
     };
     // Never hang on storage: fall back to playing the splash.
+    const { hasPendingOpenCrmLead } = require('./src/components/telecaller/IncomingCallLeadOverlay');
+    if (hasPendingOpenCrmLead()) {
+      // Opened by a web Call: go to the lead. Today's splash can play on the next open.
+      finish(false);
+      return;
+    }
     const guard = setTimeout(() => finish(true), 800);
     AsyncStorage.getItem(PARTNER_SPLASH_DAY_KEY)
       .then((last) => {
@@ -237,6 +243,8 @@ function AppContent() {
 
       if (kind === 'SIM_DIAL') {
         const { handleSimDialPush } = require('./src/lib/simDial');
+        // Partner: a web Call must reach its lead, not wait behind today's splash video.
+        if (getAppVariant() === 'partner') setShowSplash(false);
         void handleSimDialPush(data);
         return;
       }

@@ -8,7 +8,7 @@ try {
     const data = remoteMessage?.data || {};
     if (String(data.kind || '') !== 'SIM_DIAL') return;
     const { handleSimDialPush } = require('./src/lib/simDial');
-    await handleSimDialPush(data);
+    await handleSimDialPush(data, { background: true });
   });
 } catch (err) {
   console.warn('[MyFNG] Phone-dial push handler unavailable:', err);

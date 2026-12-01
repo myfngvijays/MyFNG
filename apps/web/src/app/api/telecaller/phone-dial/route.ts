@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
   const { profileId, supabaseAdmin } = ctx as Exclude<typeof ctx, { error: NextResponse }>;
   const cutoff = new Date(Date.now() - WINDOW_MS).toISOString();
 
-  await supabaseAdmin
+  const expireOld = supabaseAdmin
     .from('telecaller_call_logs')
     .update({
       call_status: 'CANCELLED',
@@ -56,7 +56,11 @@ export async function GET(request: NextRequest) {
   query = id
     ? query.eq('id', id)
     : query.eq('call_status', 'DEVICE_PENDING').gte('created_at', cutoff);
-  const { data } = await query.order('created_at', { ascending: false }).limit(1).maybeSingle();
+  // The phone polls this every 1.5s; do not make it wait for the clean-up.
+  const [{ data }] = await Promise.all([
+    query.order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    expireOld,
+  ]);
 
   if (!data?.id) return NextResponse.json({ pending: null });
   return NextResponse.json({
@@ -64,7 +68,10 @@ export async function GET(request: NextRequest) {
       id: data.id,
       lead_id: data.lead_id,
       phone: data.phone_number,
-      status: data.call_status,
+      status:
+        data.call_status === 'DEVICE_PENDING' && new Date(data.created_at).getTime() < Date.now() - WINDOW_MS
+          ? 'CANCELLED'
+          : data.call_status,
       created_at: data.created_at,
     },
   });

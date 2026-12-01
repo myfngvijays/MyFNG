@@ -1062,7 +1062,10 @@ export default function TelecallerAdvancedCRM() {
     const sub = DeviceEventEmitter.addListener(CRM_OPEN_LEAD_EVENT, (payload: { leadId?: string }) => {
       const id = String(payload?.leadId || '').trim();
       takePendingOpenCrmLead();
-      if (id) openLead(id, false);
+      if (!id) return;
+      // Another screen (dialer, reports…) may be on top of the CRM; the lead must be visible.
+      if (!stackNav.isFocused()) stackNav.navigate(route.name);
+      openLead(id, false);
     });
     const appSub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;

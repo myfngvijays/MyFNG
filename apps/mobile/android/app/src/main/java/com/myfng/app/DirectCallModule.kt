@@ -68,6 +68,16 @@ class DirectCallModule(private val ctx: ReactApplicationContext) : ReactContextB
     promise.resolve(Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx))
   }
 
+  /** Web Call arrived while MyFNG is in the background: show the app. */
+  @ReactMethod
+  fun bringToFront(promise: Promise) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(ctx)) {
+      promise.resolve(false)
+      return
+    }
+    promise.resolve(CallEndWatcher.bringToFront(ctx.applicationContext))
+  }
+
   @ReactMethod
   fun openReturnAfterCallSettings() {
     try {
@@ -157,17 +167,19 @@ object CallEndWatcher {
     }
   }
 
-  private fun bringToFront(app: Context) {
+  fun bringToFront(app: Context): Boolean {
     try {
-      val intent = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
+      val intent = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return false
       intent.addFlags(
         Intent.FLAG_ACTIVITY_NEW_TASK or
           Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
           Intent.FLAG_ACTIVITY_SINGLE_TOP,
       )
       app.startActivity(intent)
+      return true
     } catch (e: Throwable) {
-      android.util.Log.w("MyFNG", "Return after call failed", e)
+      android.util.Log.w("MyFNG", "Bring to front failed", e)
+      return false
     }
   }
 }

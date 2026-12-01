@@ -40,12 +40,17 @@ type CallerCard = {
   lead?: DialLead | null;
 };
 
+/** A lead asked for while the CRM was not on screen must not pop up much later. */
+const PENDING_OPEN_MAX_MS = 2 * 60 * 1000;
+
 let pendingOpenLeadId: string | null = null;
+let pendingOpenAt = 0;
 
 export function requestOpenCrmLead(leadId: string) {
   const id = String(leadId || '').trim();
   if (!id) return;
   pendingOpenLeadId = id;
+  pendingOpenAt = Date.now();
   void AsyncStorage.setItem(STICKY_LEAD_KEY, JSON.stringify({ leadId: id, at: Date.now() })).catch(
     () => undefined,
   );
@@ -79,8 +84,12 @@ export async function clearStickyCrmLead(): Promise<void> {
   await AsyncStorage.removeItem(STICKY_LEAD_KEY).catch(() => undefined);
 }
 
+export function hasPendingOpenCrmLead(): boolean {
+  return Boolean(pendingOpenLeadId) && Date.now() - pendingOpenAt < PENDING_OPEN_MAX_MS;
+}
+
 export function takePendingOpenCrmLead(): string | null {
-  const id = pendingOpenLeadId;
+  const id = hasPendingOpenCrmLead() ? pendingOpenLeadId : null;
   pendingOpenLeadId = null;
   return id;
 }
