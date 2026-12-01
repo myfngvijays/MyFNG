@@ -35,9 +35,10 @@ type ChatItem = {
   last_direction: string | null;
   last_status: string | null;
   last_message_at: string | null;
+  campaign_name?: string | null;
 };
 
-type ChatSection = 'all' | 'open' | 'closed' | 'unread';
+type ChatSection = 'all' | 'open' | 'closed' | 'unread' | 'campaign';
 
 type TemplateOption = {
   template_name: string;
@@ -64,6 +65,9 @@ type ConversationMessage = {
   error_message?: string | null;
   created_at: string | null;
   status: string | null;
+  template_view?: { body: string; header: string; footer: string; image: string; buttons: Array<{ text: string; type: string }> };
+  reply_to?: { id: string; text: string; image: boolean; outbound: boolean };
+  button_reply?: boolean;
 };
 
 type CallRecording = {
@@ -178,6 +182,13 @@ function extractTemplateButtons(template?: TemplateOption | null): Array<{ text:
       type: String(button?.type || '').trim().toUpperCase(),
     }))
     .filter((button: { text: string; type: string }) => Boolean(button.text));
+}
+
+/** WhatsApp writes bold as *text*. */
+function boldParts(text: string) {
+  return text.split(/(\*[^*\n]+\*)/g).map((part, index) =>
+    /^\*[^*\n]+\*$/.test(part) ? <strong key={index}>{part.slice(1, -1)}</strong> : part,
+  );
 }
 
 function formatDuration(seconds?: number | null): string {
@@ -370,6 +381,9 @@ export default function SuperAdminWhatsAppChatPage() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [chats, setChats] = useState<ChatItem[]>([]);
+  const [campaignChats, setCampaignChats] = useState<ChatItem[]>([]);
+  const [campaignBefore, setCampaignBefore] = useState<string | null>(null);
+  const [campaignLoading, setCampaignLoading] = useState(false);
   const [selectedPhone, setSelectedPhone] = useState('');
   const [conversationLoading, setConversationLoading] = useState(false);
   const [conversationError, setConversationError] = useState('');
@@ -628,6 +642,32 @@ export default function SuperAdminWhatsAppChatPage() {
     [search, waAccount.accountId]
   );
 
+  const loadCampaignChats = useCallback(
+    async (before?: string | null) => {
+      setCampaignLoading(true);
+      try {
+        const params = new URLSearchParams({ view: 'campaign', account: waAccount.accountId });
+        if (search.trim()) params.set('search', search.trim());
+        if (before) params.set('before', before);
+        const res = await fetch(`/api/whatsapp/chats?${params.toString()}`, { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || 'Failed to load campaign chats');
+        const rows: ChatItem[] = Array.isArray(data?.chats) ? data.chats : [];
+        setCampaignChats((prev) => {
+          if (!before) return rows;
+          const known = new Set(prev.map((chat) => chat.phone));
+          return [...prev, ...rows.filter((chat) => !known.has(chat.phone))];
+        });
+        setCampaignBefore(data?.next_before || null);
+      } catch (e: any) {
+        setError(e?.message || 'Failed to load campaign chats');
+      } finally {
+        setCampaignLoading(false);
+      }
+    },
+    [search, waAccount.accountId]
+  );
+
   const loadConversation = useCallback(async (phone: string) => {
     if (!phone) {
       setConversation([]);
@@ -856,7 +896,10 @@ export default function SuperAdminWhatsAppChatPage() {
             last_message_at: row?.created_at || null,
           };
 
+          const fromCampaign = direction === 'OUTBOUND' && row?.meta?.source === 'bulk';
           setChats((prev) => {
+            // Campaign sends are under Campaign; adding each one here would freeze the page.
+            if (fromCampaign && !prev.some((c) => c.phone === phone)) return prev;
             const without = prev.filter((c) => c.phone !== phone);
             return [nextItem, ...without];
           });
@@ -1810,11 +1853,18 @@ export default function SuperAdminWhatsAppChatPage() {
       return now - t <= 24 * 60 * 60 * 1000;
     };
 
+    if (activeSection === 'campaign') return campaignChats;
     if (activeSection === 'open') return chats.filter(isOpenChat);
     if (activeSection === 'closed') return chats.filter((c) => !isOpenChat(c));
     if (activeSection === 'unread') return chats.filter((c) => (unreadByPhone[c.phone] || 0) > 0);
     return chats;
-  }, [activeSection, chats, unreadByPhone]);
+  }, [activeSection, chats, campaignChats, unreadByPhone]);
+
+  useEffect(() => {
+    if (activeSection === 'campaign') void loadCampaignChats();
+    // Typing in search waits for Enter or Refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, waAccount.accountId]);
 
   const sectionCounts = useMemo(() => {
     const now = Date.now();
@@ -1886,6 +1936,15 @@ export default function SuperAdminWhatsAppChatPage() {
                 <span>Unread</span>
                 <span>{sectionCounts.unread}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('campaign')}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold ${
+                  activeSection === 'campaign' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600 hover:bg-white/70'
+                }`}
+              >
+                <span>Campaign</span>
+              </button>
             </div>
           </aside>
 
@@ -1905,7 +1964,7 @@ export default function SuperAdminWhatsAppChatPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => loadChats(true)}
+                  onClick={() => (activeSection === 'campaign' ? void loadCampaignChats() : loadChats(true))}
                   className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
                 >
                   {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
@@ -1918,7 +1977,9 @@ export default function SuperAdminWhatsAppChatPage() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') loadChats(true);
+                    if (e.key !== 'Enter') return;
+                    if (activeSection === 'campaign') void loadCampaignChats();
+                    else loadChats(true);
                   }}
                   placeholder="Search by mobile number"
                   className="w-full rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-sm outline-none ring-blue-200 focus:border-blue-500 focus:ring"
@@ -1927,7 +1988,7 @@ export default function SuperAdminWhatsAppChatPage() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
-              {loading ? (
+              {(activeSection === 'campaign' ? campaignLoading && !campaignChats.length : loading) ? (
                 <div className="flex items-center justify-center gap-2 p-10 text-gray-600">
                   <Loader2 className="h-5 w-5 animate-spin" />
                   <span>Loading WhatsApp chats...</span>
@@ -1968,6 +2029,7 @@ export default function SuperAdminWhatsAppChatPage() {
                             <div className="mt-0.5 truncate text-sm text-gray-600">{chat.last_message_preview}</div>
                             <div className="mt-1 text-xs uppercase tracking-wide text-gray-500">
                               {chat.last_direction || '—'} - {chat.last_status || '—'}
+                              {chat.campaign_name ? <span className="normal-case"> · {chat.campaign_name}</span> : null}
                             </div>
                           </div>
                           <div className="shrink-0 text-xs text-gray-500">{formatDateTime(chat.last_message_at)}</div>
@@ -1975,6 +2037,16 @@ export default function SuperAdminWhatsAppChatPage() {
                       </button>
                     );
                   })}
+                  {activeSection === 'campaign' && campaignBefore ? (
+                    <button
+                      type="button"
+                      disabled={campaignLoading}
+                      onClick={() => void loadCampaignChats(campaignBefore)}
+                      className="w-full px-4 py-3 text-sm font-semibold text-[#004AAD] disabled:opacity-50"
+                    >
+                      {campaignLoading ? 'Loading…' : 'Load more'}
+                    </button>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -2238,7 +2310,7 @@ export default function SuperAdminWhatsAppChatPage() {
                     const templateText = currentTemplate
                       ? fillTemplateBodyFromArray(currentTemplate, msg?.payload?.request?.template_params)
                       : '';
-                    const templateButtons = isTemplateMessage ? extractTemplateButtons(currentTemplate) : [];
+                    const templateButtons = isTemplateMessage ? msg.template_view?.buttons || extractTemplateButtons(currentTemplate) : [];
                     const templateDisplayName =
                       currentTemplate?.display_name || currentTemplate?.template_name || msg?.template_name || '';
                     const msgType = String(msg.message_type || '').trim().toUpperCase();
@@ -2358,6 +2430,16 @@ export default function SuperAdminWhatsAppChatPage() {
                               Template: {templateDisplayName}
                             </div>
                           ) : null}
+                          {msg.reply_to ? (
+                            <div className="mb-1 rounded-md border-l-4 border-[#004AAD] bg-gray-50 px-2 py-1 text-[11px]">
+                              <div className="font-semibold text-gray-900">{msg.reply_to.outbound ? 'MY FNG' : formatPhone(selectedPhone)}</div>
+                              <div className="line-clamp-2 text-gray-500">
+                                {msg.reply_to.image ? '📷 ' : ''}
+                                {msg.reply_to.text || 'Message'}
+                              </div>
+                            </div>
+                          ) : null}
+                          {msg.button_reply ? <div className="mb-0.5 text-[10px] font-semibold text-[#004AAD]">↩ Button reply</div> : null}
                           {callPermissionBadge ? (
                             <div
                               className={`mb-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide ${callPermissionBadge.className}`}
@@ -2506,6 +2588,12 @@ export default function SuperAdminWhatsAppChatPage() {
                                     <PhoneCall className="h-4 w-4 flex-shrink-0" />
                                     <span className="whitespace-pre-wrap break-words">{bubbleText}</span>
                                   </div>
+                                ) : msg.template_view ? (
+                                  <>
+                                    {msg.template_view.header ? <div className="mb-1 font-semibold">{msg.template_view.header}</div> : null}
+                                    <div className="whitespace-pre-wrap break-words">{boldParts(bubbleText)}</div>
+                                    {msg.template_view.footer ? <div className="mt-1 text-[11px] text-gray-500">{msg.template_view.footer}</div> : null}
+                                  </>
                                 ) : !hasLocation && msgType !== 'AUDIO' && !mediaMime.startsWith('audio/') && !(mediaUrl && (msgType === 'IMAGE' || msgType === 'STICKER') && !String(msg.media_caption || msg.text_body || '').trim()) ? (
                                   <div className="whitespace-pre-wrap break-words">{bubbleText}</div>
                                 ) : String(msg.media_caption || '').trim() ? (

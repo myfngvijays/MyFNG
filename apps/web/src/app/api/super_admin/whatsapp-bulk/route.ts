@@ -5,10 +5,20 @@ import { sendTemplateMessage } from '@/lib/services/whatsappService';
 import { getResolvedWhatsAppAgentsCredentials } from '@/lib/whatsappAgents/shared/envConfigStore';
 import { ensureOtpTemplateForAccount } from '@/lib/services/whatsappAuthenticationOtpTemplate';
 import { ensurePricingShareButtonForAccount } from '@/lib/services/ensurePricingShareButtonTemplate';
+import {
+  BULK_MIGRATION,
+  bulkMigrationMissing,
+  chosenHeaderImage,
+  kickCampaign,
+  loadActiveSender,
+  templateBlockReason,
+  templateNeedsImage,
+} from '@/lib/whatsapp/bulkCampaignRunner';
+import { fillParams } from '@/lib/whatsapp/templateParams';
+import { buildTemplateView } from '@/lib/whatsapp/templateView';
 import { resolveWabaForTemplates } from '@/lib/services/whatsappTemplateWabaResolve';
 
 const ALLOWED_ROLES = ['SUPER_ADMIN', 'SUB_ADMIN'];
-const BATCH_SIZE = 20;
 const MAX_PASTE = 200000;
 
 function tablesMissing(error: { message?: string; code?: string } | null | undefined) {
@@ -157,28 +167,6 @@ async function selectIn(db: any, table: string, columns: string, column: string,
   return { data: rows, error: null };
 }
 
-function fillParams(params: string[], name: string, fields: Record<string, string> = {}) {
-  const bag: Record<string, string> = { name: name.trim() || 'there', ...fields };
-  return params.map((value) =>
-    String(value ?? '').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (_, key) => bag[String(key).toLowerCase()] || ''),
-  );
-}
-
-function headerImageFrom(meta: { header_image_url?: string; raw?: { components?: Array<{ type?: string; format?: string }> } } | null | undefined) {
-  return String(meta?.header_image_url || '').trim();
-}
-
-function templateNeedsImage(meta: { header_image_url?: string; raw?: { components?: Array<{ type?: string; format?: string }> } } | null | undefined) {
-  const header = meta?.raw?.components?.find((item) => String(item?.type || '').toUpperCase() === 'HEADER');
-  return String(header?.format || '').toUpperCase() === 'IMAGE' || Boolean(headerImageFrom(meta));
-}
-
-function chosenHeaderImage(body: { header_image_url?: string } | null | undefined, meta: { header_image_url?: string } | null | undefined) {
-  const requested = String(body?.header_image_url || '').trim();
-  if (/^https?:\/\//i.test(requested)) return requested;
-  return headerImageFrom(meta);
-}
-
 const DEFAULT_SENDING_NUMBER = '+91 95949 96161';
 
 function prettyIndianPhone(value: string) {
@@ -290,21 +278,6 @@ async function withAccountLimits(db: any, state: { accounts: any[]; ready: boole
   return { ...state, accounts };
 }
 
-async function loadActiveSender(db: any) {
-  const row = await db
-    .from('wa_bulk_accounts')
-    .select('phone_number_id, access_token, api_url')
-    .eq('is_active', true)
-    .limit(1)
-    .maybeSingle();
-  if (row.error || !row.data?.access_token || !row.data?.phone_number_id) return undefined;
-  return {
-    phoneNumberId: String(row.data.phone_number_id),
-    accessToken: String(row.data.access_token),
-    apiUrl: String(row.data.api_url || 'https://graph.facebook.com/v25.0'),
-  };
-}
-
 async function assertAdmin() {
   const supabase = await createClient();
   const {
@@ -331,6 +304,10 @@ async function assertAdmin() {
     actorName: String((profile as any).full_name || ''),
     role,
   };
+}
+
+function migrationResponse() {
+  return NextResponse.json({ error: `Run ${BULK_MIGRATION} in Supabase first.` }, { status: 503 });
 }
 
 function missingResponse() {
@@ -380,35 +357,48 @@ async function listFilteredContactIds(db: any, filters: { q?: string; from?: str
   return { ids, error: null };
 }
 
-async function loadSegmentContactIds(db: any, segmentId: string) {
-  const ids: string[] = [];
-  for (let offset = 0; offset < 200000; offset += 1000) {
-    const result = await db
-      .from('wa_bulk_segment_contacts')
-      .select('contact_id')
-      .eq('segment_id', segmentId)
-      .range(offset, offset + 999);
-    if (result.error) return { ids, error: result.error };
-    const rows = result.data || [];
-    ids.push(...rows.map((row: { contact_id: string }) => row.contact_id));
-    if (rows.length < 1000) break;
-  }
-  return { ids, error: null };
+async function campaignRow(db: any, campaignId: string) {
+  const columns = 'id, name, template_name, status, total, sent, failed, skipped, created_at, finished_at';
+  let row = await db
+    .from('wa_bulk_campaigns')
+    .select(`${columns}, run_requested, pause_reason, prepared_at, lease_until`)
+    .eq('id', campaignId)
+    .maybeSingle();
+  if (bulkMigrationMissing(row.error)) row = await db.from('wa_bulk_campaigns').select(columns).eq('id', campaignId).maybeSingle();
+  return row;
+}
+
+/** One database call for all counts. Reading every recipient took too long on large campaigns. */
+async function campaignCounts(db: any, campaignId: string) {
+  const stats = await db.rpc('wa_bulk_campaign_stats', { p_campaign: campaignId });
+  return { counts: stats.data as any, error: stats.error };
 }
 
 async function campaignReport(db: any, campaignId: string) {
-  const campaign = await db
-    .from('wa_bulk_campaigns')
-    .select('id, name, template_name, status, total, sent, failed, skipped, created_at, finished_at')
-    .eq('id', campaignId)
-    .maybeSingle();
+  const campaign = await campaignRow(db, campaignId);
   if (campaign.error) return { error: campaign.error };
   if (!campaign.data) return { error: { message: 'Campaign not found' } };
 
   const buckets = { sent: 0, failed: 0, skipped: 0, pending: 0, replied: 0, delivered: 0, read: 0, auto: 0 };
   const replies: Record<string, number> = {};
   const messageIds: string[] = [];
-  for (let offset = 0; offset < 200000; offset += 1000) {
+  const counted = await campaignCounts(db, campaignId);
+  if (counted.error && !bulkMigrationMissing(counted.error)) return { error: counted.error };
+  if (counted.counts) {
+    const { listed: _listed, replies: replyCounts, ...totals } = counted.counts;
+    Object.assign(buckets, totals);
+    Object.assign(replies, replyCounts);
+    // Older sends have no delivery status on the recipient, so look it up for a limited number.
+    const older = await db
+      .from('wa_bulk_recipients')
+      .select('message_id')
+      .eq('campaign_id', campaignId)
+      .is('delivery_status', null)
+      .not('message_id', 'is', null)
+      .limit(1000);
+    messageIds.push(...(older.data || []).map((row: { message_id: string }) => row.message_id));
+  }
+  for (let offset = 0; !counted.counts && offset < 200000; offset += 1000) {
     let page = await db
       .from('wa_bulk_recipients')
       .select('status, reply_button, message_id, delivery_status, reply_kind')
@@ -472,11 +462,13 @@ async function campaignReport(db: any, campaignId: string) {
     }
   }
 
-  const audience = buckets.sent + buckets.failed + buckets.skipped + buckets.pending || Number(campaign.data.total || 0);
+  const listed = buckets.sent + buckets.failed + buckets.skipped + buckets.pending;
+  const audience = listed || Number(campaign.data.total || 0);
   const pct = (value: number) => (audience ? Math.round((value / audience) * 1000) / 10 : 0);
   return {
     campaign: campaign.data,
     audience,
+    listed,
     ...buckets,
     replies: Object.entries(replies)
       .map(([button, count]) => ({ button, count, percent: pct(count) }))
@@ -567,6 +559,26 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ success: true, report });
   }
 
+  if (section === 'campaigns') {
+    const list = await db
+      .from('wa_bulk_campaigns')
+      .select('id, name, template_name, status, total, sent, failed, skipped, button_map, run_requested, pause_reason, lease_until, created_at, finished_at')
+      .order('created_at', { ascending: false })
+      .limit(30);
+    if (bulkMigrationMissing(list.error)) return migrationResponse();
+    if (list.error) return NextResponse.json({ error: list.error.message }, { status: 500 });
+    const campaigns = (list.data || []).map(({ lease_until: lease, ...row }: any) => {
+      const active = row.status === 'preparing' || row.status === 'sending';
+      if (active && row.run_requested && (!lease || new Date(lease).getTime() < Date.now())) kickCampaign(db, row.id);
+      return row;
+    });
+    return NextResponse.json({ success: true, campaigns });
+  }
+
+  if (section === 'progress') {
+    return campaignProgress(db, String(params.get('id') || '').trim());
+  }
+
   if (section === 'audience') {
     const id = String(params.get('id') || '').trim();
     if (!id) return NextResponse.json({ error: 'Campaign id is required' }, { status: 400 });
@@ -578,8 +590,8 @@ export async function GET(request: NextRequest) {
       .from('wa_bulk_recipients')
       .select('id, name, phone, status, reply_button, delivery_status, sent_at, replied_at', { count: 'exact' })
       .eq('campaign_id', id);
-    if (view === 'sent') query = query.eq('status', 'sent');
-    if (view === 'failed') query = query.eq('status', 'failed');
+    if (view === 'sent') query = query.eq('status', 'sent').or('delivery_status.is.null,delivery_status.neq.FAILED');
+    if (view === 'failed') query = query.or('status.eq.failed,and(status.eq.sent,delivery_status.eq.FAILED)');
     if (view === 'replied') query = query.not('reply_button', 'is', null);
     if (view === 'delivered') query = query.in('delivery_status', ['DELIVERED', 'VIEWED', 'READ']);
     if (view === 'read') query = query.in('delivery_status', ['VIEWED', 'READ']);
@@ -652,7 +664,7 @@ export async function GET(request: NextRequest) {
 
   let campaignsQuery = db
     .from('wa_bulk_campaigns')
-    .select('id, name, template_name, status, total, sent, failed, skipped, button_map, created_at, finished_at')
+    .select('id, name, template_name, status, total, sent, failed, skipped, button_map, run_requested, pause_reason, created_at, finished_at')
     .order('created_at', { ascending: false })
     .limit(30);
   const [totalRes, segmentsRes, uploadsRes, fieldsRes] = await Promise.all([
@@ -662,6 +674,13 @@ export async function GET(request: NextRequest) {
     db.from('wa_bulk_custom_fields').select('id, field_key, title, description, field_type, created_at').order('created_at', { ascending: true }),
   ]);
   let campaignsRes = await campaignsQuery;
+  if (bulkMigrationMissing(campaignsRes.error)) {
+    campaignsRes = await db
+      .from('wa_bulk_campaigns')
+      .select('id, name, template_name, status, total, sent, failed, skipped, button_map, created_at, finished_at')
+      .order('created_at', { ascending: false })
+      .limit(30);
+  }
   if (campaignsRes.error && /button_map/i.test(campaignsRes.error.message || '')) {
     campaignsRes = await db
       .from('wa_bulk_campaigns')
@@ -1030,7 +1049,9 @@ export async function POST(request: NextRequest) {
 
     if (action === 'save_campaign') return saveCampaign(db, auth.userId, body);
     if (action === 'send_start') return startCampaign(db, auth.userId, body);
-    if (action === 'send_batch') return sendBatch(db, auth.userId, auth.actorName, auth.role, body);
+    if (action === 'send_batch') return sendBatch(db, body);
+    if (action === 'continue_campaign') return continueCampaign(db, String(body?.campaign_id || '').trim());
+    if (action === 'pause_campaign') return pauseCampaign(db, String(body?.campaign_id || '').trim());
     if (action === 'stop_campaign') return stopCampaign(db, body);
 
     return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
@@ -1048,7 +1069,7 @@ async function testSend(db: any, userId: string, actorName: string, role: string
 
   const template = await db
     .from('whatsapp_templates')
-    .select('template_name, language_code, category, is_active, meta')
+    .select('template_name, language_code, category, is_active, body_text, meta')
     .ilike('template_name', templateName)
     .maybeSingle();
   if (template.error) return NextResponse.json({ error: template.error.message }, { status: 500 });
@@ -1075,6 +1096,7 @@ async function testSend(db: any, userId: string, actorName: string, role: string
     headerImageUrl,
     sender,
   });
+  const view = buildTemplateView(row, filled, headerImageUrl);
   const now = new Date().toISOString();
   await db.from('whatsapp_messages').insert({
     provider_message_id: result.messageId || null,
@@ -1083,12 +1105,14 @@ async function testSend(db: any, userId: string, actorName: string, role: string
     recipient_phone: phone,
     template_name: row.template_name,
     template_language: row.language_code || 'en',
-    text_body: `Test: ${row.template_name}`,
+    text_body: view.body || `Test: ${row.template_name}`,
+    media_url: view.image || null,
+    media_mime_type: view.image ? 'image/jpeg' : null,
     status: result.success ? 'SENT' : 'FAILED',
     status_at: now,
     error_message: result.success ? null : result.error || 'Send failed',
     payload: { source: 'bulk_test', response: result.raw || null },
-    meta: { source: 'bulk_test', actor_id: userId, actor_name: actorName, role_code: role, phone_number_id: sender?.phoneNumberId || null },
+    meta: { source: 'bulk_test', template_view: view, actor_id: userId, actor_name: actorName, role_code: role, phone_number_id: sender?.phoneNumberId || null },
     created_by: userId,
     updated_at: now,
   });
@@ -1444,7 +1468,7 @@ async function saveCampaign(db: any, userId: string, body: any) {
   if (template.error) return NextResponse.json({ error: template.error.message }, { status: 500 });
   if (!template.data) return NextResponse.json({ error: 'Template not found. Sync templates first.' }, { status: 400 });
 
-  const members = await loadSegmentContactIds(db, segmentId);
+  const members = await countSegment(db, segmentId);
   if (members.error) {
     if (tablesMissing(members.error)) return missingResponse();
     return NextResponse.json({ error: members.error.message }, { status: 500 });
@@ -1458,7 +1482,7 @@ async function saveCampaign(db: any, userId: string, body: any) {
     body_params: params,
     button_map: campaignButtonMap(body),
     status: 'draft',
-    total: members.ids.length,
+    total: members.count,
   };
 
   const existingId = String(body?.campaign_id || '').trim();
@@ -1483,6 +1507,14 @@ async function saveCampaign(db: any, userId: string, body: any) {
   return NextResponse.json({ success: true, campaign: created.data });
 }
 
+async function countSegment(db: any, segmentId: string) {
+  const result = await db
+    .from('wa_bulk_segment_contacts')
+    .select('contact_id', { count: 'exact', head: true })
+    .eq('segment_id', segmentId);
+  return { count: Number(result.count || 0), error: result.error };
+}
+
 async function startCampaign(db: any, userId: string, body: any) {
   const existingId = String(body?.campaign_id || '').trim();
   let existing: any = null;
@@ -1498,10 +1530,8 @@ async function startCampaign(db: any, userId: string, body: any) {
     if (existing.status === 'completed' || existing.status === 'stopped') {
       return NextResponse.json({ error: 'This campaign has already finished.' }, { status: 400 });
     }
-    if (existing.status === 'sending') {
-      const pending = await db.from('wa_bulk_recipients').select('id', { count: 'exact', head: true }).eq('campaign_id', existingId).eq('status', 'pending');
-      return NextResponse.json({ success: true, campaign: existing, pending: pending.count || 0 });
-    }
+    // Already launched once: carry on with the same list instead of making a new one.
+    if (existing.status !== 'draft') return continueCampaign(db, existingId);
   }
 
   const segmentId = String(body?.segment_id || existing?.segment_id || '').trim();
@@ -1521,246 +1551,160 @@ async function startCampaign(db: any, userId: string, body: any) {
   if (template.error) return NextResponse.json({ error: template.error.message }, { status: 500 });
   const row = template.data;
   if (!row) return NextResponse.json({ error: 'Template not found. Sync templates first.' }, { status: 400 });
-
-  const category = String(row.category || '').toUpperCase();
-  const name = String(row.template_name || '').toLowerCase();
-  if (category.includes('AUTH') || name.includes('otp') || name.startsWith('auth_')) {
-    return NextResponse.json({ error: 'OTP / authentication templates cannot be sent in bulk' }, { status: 400 });
-  }
-  const metaStatus = String(row.meta?.status || '').toUpperCase();
-  if (metaStatus && metaStatus !== 'APPROVED') {
-    return NextResponse.json({ error: `Template is ${metaStatus}. Only approved templates can be sent.` }, { status: 400 });
-  }
-  if (!metaStatus && row.is_active === false) {
-    return NextResponse.json({ error: 'Template is not active' }, { status: 400 });
+  const blocked = templateBlockReason(row);
+  if (blocked) return NextResponse.json({ error: blocked }, { status: 400 });
+  const headerImageUrl = chosenHeaderImage(body, row.meta);
+  if (templateNeedsImage(row.meta) && !headerImageUrl) {
+    return NextResponse.json({ error: 'This template needs a header image. Upload one before sending.' }, { status: 400 });
   }
 
-  const members = await loadSegmentContactIds(db, segmentId);
+  const members = await countSegment(db, segmentId);
   if (members.error) {
     if (tablesMissing(members.error)) return missingResponse();
     return NextResponse.json({ error: members.error.message }, { status: 500 });
   }
-  const contactIds = members.ids;
-  if (!contactIds.length) return NextResponse.json({ error: 'This segment has no contacts' }, { status: 400 });
+  if (!members.count) return NextResponse.json({ error: 'This segment has no contacts' }, { status: 400 });
 
-  const contacts = await selectIn(db, 'wa_bulk_contacts', 'id, phone, name', 'id', contactIds);
-  if (contacts.error) return NextResponse.json({ error: contacts.error.message }, { status: 500 });
-  const people = (contacts.data || []) as Array<{ id: string; phone: string; name: string | null }>;
-
-  const last10s = Array.from(new Set(people.map((person) => person.phone.slice(-10))));
-  const dnd = await selectIn(db, 'whatsapp_dnd_numbers', 'phone_last10', 'phone_last10', last10s);
-  const blocked = new Set<string>(
-    dnd.error ? [] : (dnd.data || []).map((item: { phone_last10: string }) => String(item.phone_last10)),
-  );
-
-  const campaignName = String(body?.name || existing?.name || '').trim().slice(0, 80) || templateName;
-  const buttonMap = Array.isArray(body?.button_map) ? campaignButtonMap(body) : (Array.isArray(existing?.button_map) ? existing.button_map : []);
-  const campaignRow = {
-    name: campaignName,
+  const campaignValues = {
+    name: String(body?.name || existing?.name || '').trim().slice(0, 80) || templateName,
     segment_id: segmentId,
     template_name: row.template_name,
     language_code: row.language_code || 'en',
     body_params: params,
-    button_map: buttonMap,
-    status: 'sending',
-    total: people.length,
-    skipped: people.filter((person) => blocked.has(person.phone.slice(-10))).length,
+    button_map: Array.isArray(body?.button_map) ? campaignButtonMap(body) : (Array.isArray(existing?.button_map) ? existing.button_map : []),
+    header_image_url: headerImageUrl || null,
+    status: 'preparing',
+    run_requested: true,
+    pause_reason: null,
+    total: members.count,
   };
-  let created = existing
-    ? await db.from('wa_bulk_campaigns').update(campaignRow).eq('id', existing.id).select('id, template_name, language_code, body_params, total, skipped').maybeSingle()
-    : await db.from('wa_bulk_campaigns').insert({ ...campaignRow, created_by: userId }).select('id, template_name, language_code, body_params, total, skipped').maybeSingle();
-  if (created.error && /button_map/i.test(created.error.message || '')) {
-    const { button_map: _ignored, ...withoutMap } = campaignRow;
-    created = existing
-      ? await db.from('wa_bulk_campaigns').update(withoutMap).eq('id', existing.id).select('id, template_name, language_code, body_params, total, skipped').maybeSingle()
-      : await db.from('wa_bulk_campaigns').insert({ ...withoutMap, created_by: userId }).select('id, template_name, language_code, body_params, total, skipped').maybeSingle();
-  }
-  if (created.error || !created.data) {
-    return NextResponse.json({ error: created.error?.message || 'Could not start campaign' }, { status: 500 });
-  }
+  const saved = existing
+    ? await db.from('wa_bulk_campaigns').update(campaignValues).eq('id', existing.id).eq('status', 'draft').select('id, name, status, total').maybeSingle()
+    : await db.from('wa_bulk_campaigns').insert({ ...campaignValues, created_by: userId }).select('id, name, status, total').maybeSingle();
+  if (bulkMigrationMissing(saved.error)) return migrationResponse();
+  if (saved.error) return NextResponse.json({ error: saved.error.message }, { status: 500 });
+  // Another click launched it a moment ago.
+  if (!saved.data) return continueCampaign(db, existing.id);
 
-  if (existing) {
-    const cleared = await db.from('wa_bulk_recipients').delete().eq('campaign_id', created.data.id);
-    if (cleared.error) return NextResponse.json({ error: cleared.error.message }, { status: 500 });
-  }
-
-  const recipients = people.map((person) => {
-    const skip = blocked.has(person.phone.slice(-10));
-    return {
-      campaign_id: created.data.id,
-      phone: person.phone,
-      name: person.name,
-      status: skip ? 'skipped' : 'pending',
-      error: skip ? 'Do not disturb' : null,
-    };
-  });
-
-  for (let index = 0; index < recipients.length; index += 500) {
-    const inserted = await db.from('wa_bulk_recipients').insert(recipients.slice(index, index + 500));
-    if (inserted.error) return NextResponse.json({ error: inserted.error.message }, { status: 500 });
-  }
-
-  return NextResponse.json({
-    success: true,
-    campaign: created.data,
-    pending: recipients.filter((row) => row.status === 'pending').length,
-  });
+  kickCampaign(db, saved.data.id);
+  return NextResponse.json({ success: true, campaign: saved.data, pending: members.count });
 }
 
-async function sendBatch(db: any, userId: string, actorName: string, role: string, body: any) {
+/** Carry on with a launched campaign from where it stopped. Numbers already handled are not sent again. */
+async function continueCampaign(db: any, campaignId: string) {
+  if (!campaignId) return NextResponse.json({ error: 'Campaign id is required' }, { status: 400 });
+  const updated = await db
+    .from('wa_bulk_campaigns')
+    .update({ run_requested: true, pause_reason: null })
+    .eq('id', campaignId)
+    .in('status', ['preparing', 'sending'])
+    .select('id, name, status, total, sent, failed, skipped')
+    .maybeSingle();
+  if (bulkMigrationMissing(updated.error)) return migrationResponse();
+  if (updated.error) return NextResponse.json({ error: updated.error.message }, { status: 500 });
+  if (!updated.data) return NextResponse.json({ error: 'This campaign is not waiting to be sent.' }, { status: 400 });
+  kickCampaign(db, campaignId);
+  const { total, sent, failed, skipped } = updated.data;
+  const left = Math.max(1, Number(total || 0) - Number(sent || 0) - Number(failed || 0) - Number(skipped || 0));
+  return NextResponse.json({ success: true, campaign: updated.data, pending: left });
+}
+
+async function pauseCampaign(db: any, campaignId: string) {
+  if (!campaignId) return NextResponse.json({ error: 'Campaign id is required' }, { status: 400 });
+  const updated = await db
+    .from('wa_bulk_campaigns')
+    .update({ run_requested: false, pause_reason: 'Paused' })
+    .eq('id', campaignId)
+    .in('status', ['preparing', 'sending'])
+    .select('id')
+    .maybeSingle();
+  if (bulkMigrationMissing(updated.error)) return migrationResponse();
+  if (updated.error) return NextResponse.json({ error: updated.error.message }, { status: 500 });
+  return NextResponse.json({ success: true });
+}
+
+async function loadProgress(db: any, campaignId: string) {
+  const campaign = await campaignRow(db, campaignId);
+  if (campaign.error) return { error: campaign.error };
+  if (!campaign.data) return { error: { message: 'Campaign not found' } };
+  const counted = await campaignCounts(db, campaignId);
+  if (counted.error) return { error: counted.error };
+  const row = campaign.data;
+  const { sent, failed, skipped } = counted.counts;
+  // Late delivery failures arrive after the sender has finished, so keep the list in step.
+  if (counted.counts.listed && (row.sent !== sent || row.failed !== failed || row.skipped !== skipped)) {
+    await db.from('wa_bulk_campaigns').update({ sent, failed, skipped }).eq('id', campaignId);
+  }
+  const active = row.status === 'preparing' || row.status === 'sending';
+  // The process that was sending has gone away (restart or deploy), so start another.
+  if (active && row.run_requested && (!row.lease_until || new Date(row.lease_until).getTime() < Date.now())) {
+    kickCampaign(db, campaignId);
+  }
+  return {
+    progress: {
+      ...counted.counts,
+      status: row.status as string,
+      total: Number(row.total || 0),
+      running: active && Boolean(row.run_requested),
+      preparing: active && !row.prepared_at,
+      pause_reason: String(row.pause_reason || ''),
+    },
+  };
+}
+
+async function campaignProgress(db: any, campaignId: string) {
+  if (!campaignId) return NextResponse.json({ error: 'Campaign id is required' }, { status: 400 });
+  const loaded: any = await loadProgress(db, campaignId);
+  if (bulkMigrationMissing(loaded.error)) return migrationResponse();
+  if (loaded.error) return NextResponse.json({ error: loaded.error.message }, { status: 500 });
+  return NextResponse.json({ success: true, ...loaded.progress });
+}
+
+/** The mobile app and pages opened before this change still call this in a loop. It only reports progress. */
+async function sendBatch(db: any, body: any) {
   const campaignId = String(body?.campaign_id || '').trim();
   if (!campaignId) return NextResponse.json({ error: 'Campaign id is required' }, { status: 400 });
-
-  const campaign = await db
-    .from('wa_bulk_campaigns')
-    .select('id, template_name, language_code, body_params, status')
-    .eq('id', campaignId)
-    .maybeSingle();
-  if (campaign.error) return NextResponse.json({ error: campaign.error.message }, { status: 500 });
-  if (!campaign.data) return NextResponse.json({ error: 'Campaign not found' }, { status: 404 });
-  if (campaign.data.status === 'draft') {
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  const loaded: any = await loadProgress(db, campaignId);
+  if (bulkMigrationMissing(loaded.error)) return migrationResponse();
+  if (loaded.error) return NextResponse.json({ error: loaded.error.message }, { status: 500 });
+  const { progress } = loaded;
+  if (progress.status === 'draft') {
     return NextResponse.json({ error: 'This campaign is saved. Use Launch campaign to start sending.' }, { status: 400 });
   }
-  if (campaign.data.status === 'completed' || campaign.data.status === 'stopped') {
-    return NextResponse.json({
-      success: true,
-      done: true,
-      stopped: campaign.data.status === 'stopped',
-      sent_now: 0,
-      failed_now: 0,
-      pending: 0,
-    });
-  }
-
-  const templateRow = await db
-    .from('whatsapp_templates')
-    .select('meta')
-    .ilike('template_name', campaign.data.template_name)
-    .maybeSingle();
-  const headerImageUrl = chosenHeaderImage(body, templateRow.data?.meta);
-  if (templateNeedsImage(templateRow.data?.meta) && !headerImageUrl) {
-    return NextResponse.json({ error: 'This template needs a header image. Upload one before sending.' }, { status: 400 });
-  }
-
-  const pending = await db
-    .from('wa_bulk_recipients')
-    .select('id, phone, name')
-    .eq('campaign_id', campaignId)
-    .eq('status', 'pending')
-    .limit(BATCH_SIZE);
-  if (pending.error) return NextResponse.json({ error: pending.error.message }, { status: 500 });
-
-  const rows = (pending.data || []) as Array<{ id: string; phone: string; name: string | null }>;
-  const params = Array.isArray(campaign.data.body_params) ? campaign.data.body_params.map((value: unknown) => String(value ?? '')) : [];
-  const fieldLookup = await db.from('wa_bulk_contacts').select('phone, fields').in('phone', rows.map((row) => row.phone));
-  const fieldsByPhone = new Map<string, Record<string, string>>(
-    (fieldLookup.data || []).map((row: { phone: string; fields?: Record<string, string> }) => [row.phone, row.fields || {}]),
-  );
-  let rateLimited = false;
-  const sender = await loadActiveSender(db);
-
-  for (let index = 0; index < rows.length; index += 5) {
-    if (rateLimited) break;
-    const slice = rows.slice(index, index + 5);
-    await Promise.all(
-      slice.map(async (row) => {
-        if (rateLimited) return;
-        const filled = fillParams(params, row.name || '', fieldsByPhone.get(row.phone) || {});
-        const result = await sendTemplateMessage({
-          phoneNumber: row.phone,
-          templateName: String(templateRow.data?.meta?.send_name || campaign.data.template_name),
-          templateParams: filled,
-          languageCode: campaign.data.language_code || 'en',
-          headerImageUrl,
-          sender,
-        });
-        const rateHit = /rate limit|130429|80007/i.test(String(result.error || ''));
-        if (rateHit) {
-          rateLimited = true;
-          return;
-        }
-        const now = new Date().toISOString();
-        await db
-          .from('wa_bulk_recipients')
-          .update({
-            status: result.success ? 'sent' : 'failed',
-            error: result.success ? null : result.error || 'Send failed',
-            message_id: result.messageId || null,
-            sent_at: now,
-          })
-          .eq('id', row.id);
-
-        const preview = filled.filter(Boolean).join(', ');
-        await db.from('whatsapp_messages').insert({
-          provider_message_id: result.messageId || null,
-          direction: 'OUTBOUND',
-          message_type: 'TEMPLATE',
-          recipient_phone: row.phone,
-          template_name: campaign.data.template_name,
-          template_language: campaign.data.language_code || 'en',
-          text_body: preview ? `Template: ${campaign.data.template_name} (${preview})` : `Template: ${campaign.data.template_name}`,
-          status: result.success ? 'SENT' : 'FAILED',
-          status_at: now,
-          error_message: result.success ? null : result.error || 'Send failed',
-          payload: { source: 'bulk', response: result.raw || null },
-          meta: { source: 'bulk', campaign_id: campaignId, actor_id: userId, actor_name: actorName, role_code: role, phone_number_id: sender?.phoneNumberId || null },
-          created_by: userId,
-          updated_at: now,
-        });
-      }),
-    );
-  }
-
-  const [sentCount, failedCount, skippedCount, pendingCount] = await Promise.all([
-    db.from('wa_bulk_recipients').select('id', { count: 'exact', head: true }).eq('campaign_id', campaignId).eq('status', 'sent'),
-    db.from('wa_bulk_recipients').select('id', { count: 'exact', head: true }).eq('campaign_id', campaignId).eq('status', 'failed'),
-    db.from('wa_bulk_recipients').select('id', { count: 'exact', head: true }).eq('campaign_id', campaignId).eq('status', 'skipped'),
-    db.from('wa_bulk_recipients').select('id', { count: 'exact', head: true }).eq('campaign_id', campaignId).eq('status', 'pending'),
-  ]);
-
-  const pendingLeft = pendingCount.count || 0;
-  const latest = await db.from('wa_bulk_campaigns').select('status').eq('id', campaignId).maybeSingle();
-  const stopped = String(latest.data?.status || '') === 'stopped';
-  const done = stopped || (pendingLeft === 0 && !rateLimited);
-  await db
-    .from('wa_bulk_campaigns')
-    .update({
-      sent: sentCount.count || 0,
-      failed: failedCount.count || 0,
-      skipped: skippedCount.count || 0,
-      status: stopped ? 'stopped' : done ? 'completed' : 'sending',
-      finished_at: done ? new Date().toISOString() : null,
-    })
-    .eq('id', campaignId);
-
+  const done = progress.status === 'completed' || progress.status === 'stopped';
   return NextResponse.json({
     success: true,
     done,
-    stopped,
-    rate_limited: rateLimited,
-    sent: sentCount.count || 0,
-    failed: failedCount.count || 0,
-    skipped: skippedCount.count || 0,
-    pending: stopped ? 0 : pendingLeft,
+    stopped: progress.status === 'stopped',
+    rate_limited: !done && !progress.running,
+    sent: progress.sent,
+    failed: progress.failed,
+    skipped: progress.skipped,
+    pending: done ? 0 : Math.max(1, progress.pending),
   });
 }
 
 async function stopCampaign(db: any, body: any) {
   const campaignId = String(body?.campaign_id || '').trim();
-  let lookup = db.from('wa_bulk_campaigns').select('id, sent').in('status', ['sending', 'stopped']);
+  let lookup = db.from('wa_bulk_campaigns').select('id, sent').in('status', ['preparing', 'sending']);
   if (campaignId) lookup = lookup.eq('id', campaignId);
   const found = await lookup;
   if (found.error) return NextResponse.json({ error: found.error.message }, { status: 500 });
   const ids = (found.data || []).map((row: { id: string }) => row.id);
-  const now = new Date().toISOString();
   for (const id of ids) {
+    // Stop the campaign first, so the sender cannot take more numbers or mark it completed.
+    const stopped = await db
+      .from('wa_bulk_campaigns')
+      .update({ status: 'stopped', finished_at: new Date().toISOString() })
+      .eq('id', id);
+    if (stopped.error) return NextResponse.json({ error: stopped.error.message }, { status: 500 });
     await db.from('wa_bulk_recipients').update({ status: 'skipped', error: 'Stopped' }).eq('campaign_id', id).eq('status', 'pending');
-    const sent = await db.from('wa_bulk_recipients').select('id', { count: 'exact', head: true }).eq('campaign_id', id).eq('status', 'sent');
-    await db.from('wa_bulk_campaigns').update({
-      status: 'stopped',
-      sent: sent.count || 0,
-      finished_at: now,
-    }).eq('id', id);
+    const counted = await campaignCounts(db, id);
+    if (counted.counts) {
+      const { sent, failed, skipped } = counted.counts;
+      await db.from('wa_bulk_campaigns').update({ sent, failed, skipped }).eq('id', id);
+    }
   }
   return NextResponse.json({ success: true, stopped: ids.length, sent: (found.data || []).reduce((sum: number, row: { sent?: number }) => sum + Number(row.sent || 0), 0) });
 }

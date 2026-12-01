@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { loadWaAccountScope, messageInWaScope } from '@/lib/whatsapp/accountScope';
 import { businessPhoneForScope, loadOtpOutbounds, otpOutboundToMessage } from '@/lib/whatsapp/otpInbox';
+import { attachChatDetails } from '@/lib/whatsapp/templateView';
 import { visibleWhatsAppText } from '@/lib/whatsapp/visibleMessageText';
 import { toWhatsAppPhone } from '@/lib/phoneIntl';
 
@@ -280,7 +281,11 @@ export async function GET(request: NextRequest) {
         const dir = String(row?.direction || '').toUpperCase();
         if (dir === 'INBOUND' && core) {
           const prevIdx = seen.get(core);
-          if (prevIdx != null) {
+          const prevRow = prevIdx == null ? null : deduped[prevIdx];
+          // The customer really sent it twice (e.g. tapped the same button on two campaigns).
+          const bothReal =
+            prevRow?.provider_message_id && row?.provider_message_id && prevRow.provider_message_id !== row.provider_message_id;
+          if (prevIdx != null && !bothReal) {
             const prev = deduped[prevIdx];
             const prevText = String(prev?.text_body || prev?.media_caption || '');
             const curText = String(row?.text_body || row?.media_caption || '');
@@ -297,7 +302,14 @@ export async function GET(request: NextRequest) {
       messages = deduped;
     }
 
+    try {
+      messages = await attachChatDetails(db, messages);
+    } catch (detailErr) {
+      console.warn('[whatsapp/conversation] template details skipped', detailErr);
+    }
+
     messages = messages.map((row: any) => {
+      if (row.template_view?.body || row.button_reply) return row;
       const visible = visibleWhatsAppText(row);
       if (!visible || visible === String(row?.text_body || '').trim()) return row;
       return { ...row, text_body: visible };

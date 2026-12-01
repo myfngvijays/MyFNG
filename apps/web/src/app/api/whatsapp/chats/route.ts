@@ -171,6 +171,67 @@ function unreadCountForChat(
   return String(chat.last_direction || '').toUpperCase() === 'INBOUND' ? 1 : 0;
 }
 
+const INBOX_COLUMNS =
+  'direction, sender_phone, recipient_phone, message_type, text_body, media_caption, template_name, status, created_at, meta';
+
+/** Newest messages first. Campaign sends are read separately so a big one cannot push replies out of the inbox. */
+async function loadRecentInboxRows(db: any, chatLimit: number, campaignLimit: number, searchDigits: string): Promise<any[]> {
+  const base = () => {
+    let query = db.from('whatsapp_messages').select(INBOX_COLUMNS).order('created_at', { ascending: false });
+    if (searchDigits.length >= 4) {
+      query = query.or(`sender_phone.ilike.%${searchDigits}%,recipient_phone.ilike.%${searchDigits}%`);
+    }
+    return query;
+  };
+  const [chats, campaigns] = await Promise.all([
+    base().or('meta->>source.is.null,meta->>source.neq.bulk').limit(chatLimit),
+    base().eq('meta->>source', 'bulk').limit(campaignLimit),
+  ]);
+  if (chats.error) console.warn('[whatsapp/chats] recent messages skipped:', chats.error.message);
+  return [...(chats.data || []), ...(campaigns.data || [])].sort((a, b) => ts(b.created_at) - ts(a.created_at));
+}
+
+/** Everyone a bulk campaign went to from this number, newest first, one page at a time. */
+async function loadCampaignChats(db: any, accountId: string, before: string, searchDigits: string) {
+  const PAGE = 100;
+  const scope = await loadWaAccountScope(accountId || 'settings');
+  const chats = new Map<string, any>();
+  let cursor = before;
+  let more = true;
+  for (let round = 0; round < 5 && more && chats.size < PAGE; round += 1) {
+    let query = db
+      .from('whatsapp_messages')
+      .select(INBOX_COLUMNS)
+      .eq('meta->>source', 'bulk')
+      .eq('direction', 'OUTBOUND')
+      .order('created_at', { ascending: false })
+      .limit(PAGE);
+    if (scope.source === 'connected' && scope.phoneNumberId) query = query.eq('meta->>phone_number_id', scope.phoneNumberId);
+    if (searchDigits.length >= 4) query = query.ilike('recipient_phone', `%${searchDigits}%`);
+    if (cursor) query = query.lt('created_at', cursor);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = data || [];
+    more = rows.length === PAGE;
+    if (rows.length) cursor = rows[rows.length - 1].created_at;
+    for (const row of rows) {
+      const phone = getChatPhone(row);
+      if (!phone || chats.has(phone) || !messageInWaScope(row, scope)) continue;
+      chats.set(phone, {
+        phone,
+        customer_name: null,
+        last_message_preview: messagePreviewFromRow(row),
+        last_message_type: row.message_type || null,
+        last_direction: row.direction || null,
+        last_status: row.status || null,
+        last_message_at: row.created_at || null,
+        campaign_name: row.meta?.campaign_name || null,
+      });
+    }
+  }
+  return { chats: Array.from(chats.values()), next_before: more ? cursor : null };
+}
+
 async function loadReadMapForUser(db: any, userId: string): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   if (!userId) return map;
@@ -592,6 +653,17 @@ export async function GET(request: NextRequest) {
         );
       }
 
+      if (request.nextUrl.searchParams.get('view') === 'campaign') {
+        const before = String(request.nextUrl.searchParams.get('before') || '').trim();
+        const result = await loadCampaignChats(
+          supabaseAdmin,
+          String(request.nextUrl.searchParams.get('account') || '').trim(),
+          before && !Number.isNaN(Date.parse(before)) ? before : '',
+          searchDigits,
+        );
+        return NextResponse.json({ success: true, ...result });
+      }
+
       const telecallerFilter = String(request.nextUrl.searchParams.get('telecaller_id') || '').trim();
       const unassignedOnly = request.nextUrl.searchParams.get('unassigned') === '1';
       const assigneeScoped = Boolean(telecallerFilter || unassignedOnly);
@@ -640,15 +712,9 @@ export async function GET(request: NextRequest) {
       const unreadStreak = new Map<string, UnreadStreakEntry>();
       if (!assigneeScoped && !searchName) {
         try {
-          const { data: recentMsgs } = await supabaseAdmin
-            .from('whatsapp_messages')
-            .select(
-              'direction, sender_phone, recipient_phone, message_type, text_body, media_caption, template_name, status, created_at, meta',
-            )
-            .order('created_at', { ascending: false })
-            .limit(800);
+          const recentMsgs = await loadRecentInboxRows(supabaseAdmin, 800, 200, searchDigits);
 
-          for (const row of recentMsgs || []) {
+          for (const row of recentMsgs) {
             const phone = getChatPhone(row);
             if (!phone) continue;
             if (searchDigits && !phone.includes(searchDigits)) continue;
@@ -734,12 +800,8 @@ export async function GET(request: NextRequest) {
       const accountScope = await loadWaAccountScope(accountParam || 'settings');
       if (accountParam && accountParam !== 'settings' && accountScope.source === 'connected') {
           const matched = new Map<string, any>();
-          const { data: scopedMsgs } = await supabaseAdmin
-            .from('whatsapp_messages')
-            .select('direction, sender_phone, recipient_phone, message_type, text_body, media_caption, template_name, status, created_at, meta')
-            .order('created_at', { ascending: false })
-            .limit(2000);
-          for (const row of scopedMsgs || []) {
+          const scopedMsgs = await loadRecentInboxRows(supabaseAdmin, 2000, 500, searchDigits);
+          for (const row of scopedMsgs) {
             if (!messageInWaScope(row, accountScope)) continue;
             const phone = getChatPhone(row);
             if (!phone) continue;

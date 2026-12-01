@@ -631,6 +631,8 @@ export default function DashboardLayout({ children, role: roleProp }: DashboardL
         (payload) => {
           const row: any = payload.new || {};
           const dir = String(row.direction || '').toUpperCase();
+          // A campaign adds thousands of rows; refreshing every open inbox for each one overloads the server.
+          if (dir === 'OUTBOUND' && row.meta?.source === 'bulk') return;
           const sender = normPhone(String(row.sender_phone || ''));
           const recipient = normPhone(String(row.recipient_phone || ''));
           const customerPhone = dir === 'INBOUND' ? sender : recipient || sender;

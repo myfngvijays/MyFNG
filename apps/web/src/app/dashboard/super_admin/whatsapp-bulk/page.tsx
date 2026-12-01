@@ -18,6 +18,8 @@ type Campaign = {
   sent: number;
   failed: number;
   skipped: number;
+  run_requested?: boolean;
+  pause_reason?: string | null;
   created_at: string;
 };
 type WaButton = { type: string; text: string; url?: string; phone_number?: string };
@@ -174,6 +176,27 @@ function dayLabel(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' });
 }
 
+/** A timeout or restart answers with an HTML page. Say that instead of a JSON parse error. */
+async function readJson(response: Response): Promise<any> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    if ([502, 503, 504, 522, 524].includes(response.status)) {
+      throw new Error(`The server took too long or was restarting (${response.status}). Check Campaign results before trying again.`);
+    }
+    throw new Error(`The server sent an unexpected reply (${response.status}). Refresh the page and check Campaign results.`);
+  }
+}
+
+function campaignState(campaign: Campaign) {
+  if (campaign.status === 'preparing' || campaign.status === 'sending') {
+    if (campaign.run_requested) return campaign.status;
+    return campaign.pause_reason ? 'paused' : 'not running, open to continue';
+  }
+  return campaign.status;
+}
+
 function ResultCharts({ report }: { report: { sent: number; delivered: number; read: number; replied: number; auto?: number; failed: number; replies?: Array<{ button: string; count: number; percent: number }> } }) {
   const bars = [
     { name: 'Sent', value: report.sent, fill: '#2563eb' },
@@ -323,6 +346,7 @@ export default function BulkWhatsAppPage() {
   const [testPhone, setTestPhone] = useState('');
   const [headerImageUrl, setHeaderImageUrl] = useState('');
   const [progress, setProgress] = useState('');
+  const [live, setLive] = useState<any>(null);
   const [accounts, setAccounts] = useState<SendingAccount[]>([]);
   const [accountsReady, setAccountsReady] = useState(true);
   const [sendingNumber, setSendingNumber] = useState('+91 95949 96161');
@@ -339,7 +363,7 @@ export default function BulkWhatsAppPage() {
       fetch('/api/super_admin/whatsapp-bulk'),
       fetch('/api/whatsapp/templates'),
     ]);
-    const bulk = await bulkRes.json();
+    const bulk = await readJson(bulkRes);
     const templateJson = await templateRes.json().catch(() => ({}));
     if (!bulkRes.ok) {
       setTablesMissing(Boolean(bulk.tables_missing));
@@ -376,7 +400,7 @@ export default function BulkWhatsAppPage() {
     if (to) search.set('to', to);
     if (uploadId) search.set('upload_id', uploadId);
     const response = await fetch(`/api/super_admin/whatsapp-bulk?${search.toString()}`);
-    const json = await response.json();
+    const json = await readJson(response);
     if (!response.ok) throw new Error(json.error || 'Could not load contacts');
     setContacts(json.contacts || []);
     setFilteredTotal(json.total || 0);
@@ -498,7 +522,7 @@ export default function BulkWhatsAppPage() {
       return;
     }
     const response = await fetch(`/api/super_admin/whatsapp-bulk?section=campaign&id=${encodeURIComponent(id)}`);
-    const json = await response.json();
+    const json = await readJson(response);
     if (!response.ok) throw new Error(json.error || 'Could not load campaign');
     setReport(json.report);
     setAudienceOpen(false);
@@ -517,7 +541,7 @@ export default function BulkWhatsAppPage() {
     setAudienceView(view);
     setAudienceOpen(true);
     const response = await fetch(`/api/super_admin/whatsapp-bulk?section=audience&id=${encodeURIComponent(report.campaign.id)}&view=${encodeURIComponent(view)}`);
-    const json = await response.json();
+    const json = await readJson(response);
     if (!response.ok) throw new Error(json.error || 'Could not load audience');
     setAudience(json.rows || []);
     setAudienceTotal(json.total || 0);
@@ -529,7 +553,7 @@ export default function BulkWhatsAppPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const json = await response.json();
+    const json = await readJson(response);
     if (!response.ok) throw new Error(json.error || 'Request failed');
     return json;
   }
@@ -637,7 +661,7 @@ export default function BulkWhatsAppPage() {
       form.set('file', file);
       form.set('template_name', templateName);
       const response = await fetch('/api/super_admin/whatsapp-bulk', { method: 'POST', body: form });
-      const json = await response.json();
+      const json = await readJson(response);
       if (!response.ok) throw new Error(json.error || 'Could not upload image');
       const url = String(json.url || '');
       setHeaderImageUrl(url);
@@ -693,64 +717,107 @@ export default function BulkWhatsAppPage() {
     }
   }
 
-  async function launch(existingId?: string) {
+  async function launch() {
+    const total = campaigns.find((campaign) => campaign.id === savedCampaignId)?.total;
+    if (!window.confirm(`Send this campaign to ${total ? total.toLocaleString('en-IN') : 'all'} contacts now?`)) return;
     setBusy(true);
     setError('');
-    setProgress('Preparing campaign…');
-    let startedSending = false;
+    setNotice('');
+    setProgress('Starting campaign…');
     try {
       if (needsImage && !headerImageUrl) throw new Error('Upload the header image first.');
-      let campaignId = existingId || savedCampaignId || '';
-      if (!existingId) {
-        const started = await post({
-          action: 'send_start',
-          campaign_id: savedCampaignId || undefined,
-          name: campaignName || undefined,
-          segment_id: sendSegment,
-          template_name: templateName,
-          params,
-          button_map: buttonMap,
-        });
-        campaignId = started.campaign.id;
-        startedSending = true;
-        if (!started.pending) {
-          setNotice('Nothing to send. This segment is on DND.');
-          await loadHome();
-          return;
-        }
-      }
-      let guard = 0;
-      while (guard < 500) {
-        guard += 1;
-        if (needsImage && !headerImageUrl) throw new Error('Upload the header image first.');
-        const batch = await post({ action: 'send_batch', campaign_id: campaignId, header_image_url: headerImageUrl });
-        setProgress(`Sent ${batch.sent} · failed ${batch.failed} · left ${batch.pending}`);
-        if (batch.rate_limited) {
-          setNotice('WhatsApp slowed the send. Use Continue in a minute.');
-          break;
-        }
-        if (batch.stopped) {
-          setNotice(`Sending stopped. ${batch.sent || 0} had already gone out.`);
-          break;
-        }
-        if (batch.done || batch.pending === 0) {
-          setNotice(`Campaign finished. Sent ${batch.sent}, failed ${batch.failed}, skipped ${batch.skipped}.`);
-          await openReport(campaignId);
-          break;
-        }
-      }
+      const started = await post({
+        action: 'send_start',
+        campaign_id: savedCampaignId || undefined,
+        name: campaignName || undefined,
+        segment_id: sendSegment,
+        template_name: templateName,
+        params,
+        button_map: buttonMap,
+        header_image_url: headerImageUrl,
+      });
+      setSavedCampaignId('');
+      setCampaignReady(false);
+      setNotice('Campaign started. It keeps sending on the server, so you can close this page.');
+      await openReport(started.campaign.id);
       await loadHome();
     } catch (err: any) {
       setError(err?.message || 'Campaign failed');
     } finally {
-      if (startedSending) {
-        setSavedCampaignId('');
-        setCampaignReady(false);
-      }
       setBusy(false);
       setProgress('');
     }
   }
+
+  async function controlCampaign(action: 'continue_campaign' | 'pause_campaign' | 'stop_campaign') {
+    const id = String(report?.campaign?.id || '');
+    if (!id) return;
+    const left = Number(live?.pending || 0);
+    if (action === 'continue_campaign' && !window.confirm(live?.preparing ? `Continue sending to the rest of ${Number(report.audience || 0).toLocaleString('en-IN')} contacts?` : `Send to the ${left.toLocaleString('en-IN')} contacts that are left?`)) return;
+    if (action === 'stop_campaign' && !window.confirm('Stop for good? A stopped campaign cannot be continued. Use Pause to continue later.')) return;
+    setBusy(true);
+    setError('');
+    try {
+      await post({ action, campaign_id: id });
+      setNotice(action === 'continue_campaign' ? 'Sending continues on the server. You can close this page.' : action === 'pause_campaign' ? 'Paused. Messages already being sent will finish.' : 'Campaign stopped.');
+      await openReport(id);
+      await loadHome();
+    } catch (err: any) {
+      setError(err?.message || 'Could not update campaign');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const reportId = String(report?.campaign?.id || '');
+  const reportStatus = String(report?.campaign?.status || '');
+  const unfinished = !report?.sample && (reportStatus === 'preparing' || reportStatus === 'sending');
+  useEffect(() => {
+    setLive(null);
+    if (!reportId || report?.sample || tab !== 'results') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const response = await fetch(`/api/super_admin/whatsapp-bulk?section=progress&id=${encodeURIComponent(reportId)}`);
+        const json = await readJson(response);
+        if (!response.ok) throw new Error(json.error || 'Could not load progress');
+        if (cancelled) return;
+        setLive(json);
+        setReport((current: any) => {
+          if (String(current?.campaign?.id || '') !== reportId) return current;
+          const audience = json.preparing ? Number(json.total || 0) : Number(json.listed || json.total || 0);
+          const pct = (value: number) => (audience ? Math.round((value / audience) * 1000) / 10 : 0);
+          const counts = { sent: json.sent, failed: json.failed, skipped: json.skipped, pending: json.pending, delivered: json.delivered, read: json.read, replied: json.replied, auto: json.auto };
+          const rates = Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, pct(Number(value))]));
+          return { ...current, ...counts, audience, rates, campaign: { ...current.campaign, status: json.status } };
+        });
+      } catch (err: any) {
+        if (!cancelled) setError(err?.message || 'Could not load progress');
+      }
+      if (!cancelled) timer = setTimeout(() => void tick(), unfinished ? 4000 : 20000);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [reportId, unfinished, tab]);
+
+  const anyRunning = campaigns.some((campaign) => campaign.run_requested && (campaign.status === 'preparing' || campaign.status === 'sending'));
+  useEffect(() => {
+    if (tab !== 'results' || reportId || !anyRunning) return;
+    const timer = setInterval(async () => {
+      try {
+        const response = await fetch('/api/super_admin/whatsapp-bulk?section=campaigns');
+        const json = await readJson(response);
+        if (response.ok) setCampaigns(json.campaigns || []);
+      } catch {
+        // The next refresh tries again.
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [tab, reportId, anyRunning]);
 
   const approved = chosen ? statusOf(chosen) === 'APPROVED' : false;
   const pages = Math.max(1, Math.ceil(filteredTotal / 40));
@@ -1303,7 +1370,7 @@ export default function BulkWhatsAppPage() {
                   if (leadTo) search.set('to', leadTo);
                   setBusy(true);
                   fetch(`/api/super_admin/whatsapp-bulk?${search.toString()}`)
-                    .then((response) => response.json().then((json) => ({ ok: response.ok, json })))
+                    .then((response) => readJson(response).then((json) => ({ ok: response.ok, json })))
                     .then(({ ok, json }) => {
                       if (!ok) throw new Error(json.error || 'Could not count leads');
                       setLeadTotal(json.total || 0);
@@ -1641,15 +1708,6 @@ export default function BulkWhatsAppPage() {
                     </button>
                   </div>
                 ) : null}
-                {progress ? (
-                  <button
-                    type="button"
-                    onClick={() => void post({ action: 'stop_campaign' }).then(() => setNotice('Stopping the send…')).catch((err) => setError(err?.message || 'Could not stop'))}
-                    className="rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white"
-                  >
-                    Stop sending
-                  </button>
-                ) : null}
               </div>
               {progress ? <p className="text-sm text-gray-600">{progress}</p> : null}
             </section>
@@ -1676,9 +1734,17 @@ export default function BulkWhatsAppPage() {
                     <button key={campaign.id} type="button" className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50" onClick={() => void openReport(campaign.id).catch((err) => setError(err?.message || 'Could not load campaign'))}>
                       <span>
                         <span className="block font-medium text-gray-900">{campaign.name || campaign.template_name}</span>
-                        <span className="block text-sm text-gray-500">{campaign.template_name} · {campaign.status}</span>
+                        <span className="block text-sm text-gray-500">{campaign.template_name} · {campaignState(campaign)}</span>
                       </span>
-                      <span className="text-sm text-gray-600">sent {campaign.sent} / {campaign.total}</span>
+                      <span className="w-56 text-right text-sm text-gray-600">
+                        <span className="block">sent {campaign.sent} / {campaign.total}</span>
+                        {campaign.failed || campaign.skipped ? <span className="block text-xs text-gray-500">failed {campaign.failed} · skipped {campaign.skipped}</span> : null}
+                        {campaign.run_requested && campaign.total ? (
+                          <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-slate-100">
+                            <span className="block h-full bg-emerald-600" style={{ width: `${Math.min(100, ((campaign.sent + campaign.failed + campaign.skipped) / campaign.total) * 100)}%` }} />
+                          </span>
+                        ) : null}
+                      </span>
                     </button>
                   ))}
                   {!campaigns.length ? <p className="px-4 py-6 text-sm text-gray-500">No campaigns yet. Launch one from Create campaign.</p> : null}
@@ -1686,7 +1752,7 @@ export default function BulkWhatsAppPage() {
               </div>
             ) : (
               <div className="space-y-4">
-                <button type="button" className="text-sm font-semibold text-[#004AAD]" onClick={() => { setReport(null); setAudienceOpen(false); }}>All campaigns</button>
+                <button type="button" className="text-sm font-semibold text-[#004AAD]" onClick={() => { setReport(null); setAudienceOpen(false); void loadHome().catch((err) => setError(err?.message || 'Could not load')); }}>All campaigns</button>
                 <div className="rounded-2xl border bg-white p-4 shadow-sm">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1716,6 +1782,35 @@ export default function BulkWhatsAppPage() {
                     ))}
                   </div>
                 </div>
+                {unfinished ? (
+                  <div className="rounded-2xl border bg-white p-4 shadow-sm">
+                    {!live ? <p className="text-sm text-gray-500">Checking progress…</p> : (
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-gray-900">
+                            {live.preparing
+                              ? (live.running ? 'Preparing the contact list' : 'Not running. The contact list is not finished.')
+                              : live.running ? 'Sending' : 'Not running'}
+                          </p>
+                          <p className="text-sm text-gray-500">
+                            {live.preparing
+                              ? `${Number(live.listed).toLocaleString('en-IN')} of ${Number(live.total).toLocaleString('en-IN')} contacts listed`
+                              : `${Number(live.pending).toLocaleString('en-IN')} left · ${Number(live.skipped).toLocaleString('en-IN')} skipped`}
+                          </p>
+                          {!live.running && live.pause_reason ? <p className="mt-1 text-sm text-amber-700">{live.pause_reason}</p> : null}
+                        </div>
+                        <div className="flex gap-2">
+                          {live.running ? (
+                            <button type="button" disabled={busy} onClick={() => void controlCampaign('pause_campaign')} className="rounded-lg border px-4 py-2 text-sm font-semibold text-gray-800 disabled:opacity-50">Pause</button>
+                          ) : (
+                            <button type="button" disabled={busy} onClick={() => void controlCampaign('continue_campaign')} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Continue sending</button>
+                          )}
+                          <button type="button" disabled={busy} onClick={() => void controlCampaign('stop_campaign')} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Stop</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
                 <ResultCharts report={report} />
                 {audienceOpen ? (
                   <div className="overflow-hidden rounded-2xl border bg-white shadow-sm">
