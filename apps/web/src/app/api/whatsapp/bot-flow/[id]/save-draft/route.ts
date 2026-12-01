@@ -48,7 +48,9 @@ export async function POST(
       await auth.db
         .from('bot_flows')
         .update({ status: 'DRAFT', updated_at: now })
-        .eq('id', id);
+        .eq('id', id)
+        // A published version stays live until the new draft is published.
+        .is('active_version_id', null);
 
       await auth.db.from('bot_flow_events').insert({
         bot_flow_id: id,
@@ -82,7 +84,9 @@ export async function POST(
     await auth.db
       .from('bot_flows')
       .update({ status: 'DRAFT', updated_at: now })
-      .eq('id', id);
+      .eq('id', id)
+      // A published version stays live until the new draft is published.
+      .is('active_version_id', null);
 
     await auth.db.from('bot_flow_events').insert({
       bot_flow_id: id,

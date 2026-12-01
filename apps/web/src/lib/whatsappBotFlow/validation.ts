@@ -49,6 +49,8 @@ export type BotFlowEdge = {
   source: string;
   target: string;
   label?: string;
+  /** Button the wire starts from (template / buttons blocks). */
+  sourceHandle?: string | null;
 };
 
 export type BotFlowGraph = {

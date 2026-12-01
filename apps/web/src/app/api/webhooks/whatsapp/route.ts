@@ -16,7 +16,13 @@ import {
   ensureWhatsAppInboundServiceLead,
   extractWhatsAppReferral,
 } from '@/lib/whatsappAgents/inboundServiceLead';
-import { applyBulkWhatsAppButtonReply, extractTemplateButtonLabel, markBulkAutoReply } from '@/lib/whatsapp/bulkButtonLead';
+import {
+  applyBulkWhatsAppButtonReply,
+  extractTemplateButtonLabel,
+  markBulkAutoReply,
+  resolveTemplateButtonReply,
+  type TemplateButtonReply,
+} from '@/lib/whatsapp/bulkButtonLead';
 import { continueWaitingBotFlow } from '@/lib/whatsappBotFlow/executor';
 import { getResolvedWhatsAppAgentsCredentials } from '@/lib/whatsappAgents/shared/envConfigStore';
 import { resolveWaAccountSender, runWithWaSender } from '@/lib/services/whatsappService';
@@ -483,32 +489,62 @@ export async function POST(request: NextRequest) {
         // Create / enrich telecaller booking lead for WhatsApp (+ Meta CTWA ads)
         if (senderPhone) {
           const referral = extractWhatsAppReferral(inbound);
-          try {
-            const leadResult = await ensureWhatsAppInboundServiceLead({
-              phone: senderPhone,
-              profileName,
-              messageText: brainText || textBody,
-              referral,
-              providerMessageId,
-              inboundReceivedAt: statusAt || now,
-              businessPhone: waMetadata?.display_phone_number || null,
-            });
-            console.log('[whatsapp-webhook] inbound service lead', {
-              senderPhone,
-              businessPhone: waMetadata?.display_phone_number || null,
-              created: leadResult.created,
-              leadId: leadResult.leadId,
-              assignedTo: leadResult.assignedTo || null,
-              skipped: leadResult.skipped || null,
-              hasReferral: Boolean(referral),
-            });
-          } catch (leadErr: any) {
-            console.error('[whatsapp-webhook] inbound service lead failed:', {
-              senderPhone,
-              error: leadErr?.message || leadErr,
-            });
+          const ensureLead = async () => {
+            try {
+              const leadResult = await ensureWhatsAppInboundServiceLead({
+                phone: senderPhone,
+                profileName,
+                messageText: brainText || textBody,
+                referral,
+                providerMessageId,
+                inboundReceivedAt: statusAt || now,
+                businessPhone: waMetadata?.display_phone_number || null,
+              });
+              console.log('[whatsapp-webhook] inbound service lead', {
+                senderPhone,
+                businessPhone: waMetadata?.display_phone_number || null,
+                created: leadResult.created,
+                leadId: leadResult.leadId,
+                assignedTo: leadResult.assignedTo || null,
+                skipped: leadResult.skipped || null,
+                hasReferral: Boolean(referral),
+              });
+            } catch (leadErr: any) {
+              console.error('[whatsapp-webhook] inbound service lead failed:', {
+                senderPhone,
+                error: leadErr?.message || leadErr,
+              });
+            }
+          };
+
+          // Template button: the published workflow for it answers first. A path without lead
+          // blocks (e.g. "Not interested") must not reopen the lead as Fresh.
+          let buttonReply: TemplateButtonReply | null = null;
+          let buttonApplied = false;
+          if (messageType === 'button') {
+            try {
+              buttonReply = await resolveTemplateButtonReply({ phone: senderPhone, inbound });
+            } catch (resolveError: any) {
+              console.error('[whatsapp-webhook] template button lookup failed:', resolveError?.message || resolveError);
+            }
           }
-          try {
+          const skipLead = Boolean(buttonReply?.flow && !buttonReply.flow.touchesLead);
+          if (!skipLead) await ensureLead();
+          if (buttonReply?.flow) {
+            const resolved = buttonReply;
+            try {
+              const result = await runWithWaSender(replySender, () =>
+                applyBulkWhatsAppButtonReply({ phone: senderPhone, inbound, profileName, resolved }),
+              );
+              buttonApplied = true;
+              campaignBotHandled = Boolean(result?.flowStarted);
+            } catch (buttonError: any) {
+              console.error('[whatsapp-webhook] template button flow failed:', buttonError?.message || buttonError);
+            }
+            if (skipLead && !campaignBotHandled) await ensureLead();
+          }
+
+          if (!campaignBotHandled) try {
             const continued = await runWithWaSender(replySender, () => continueWaitingBotFlow({
               phone: senderPhone,
               message: extractTemplateButtonLabel(inbound) || brainText || textBody || '',
@@ -519,12 +555,10 @@ export async function POST(request: NextRequest) {
           } catch (continueError: any) {
             console.error('[whatsapp-webhook] waiting flow failed:', continueError?.message || continueError);
           }
-          if (!campaignBotHandled) try {
-            const bulkButton = await applyBulkWhatsAppButtonReply({
-              phone: senderPhone,
-              inbound,
-              profileName,
-            });
+          if (!campaignBotHandled && !buttonApplied) try {
+            const bulkButton = await runWithWaSender(replySender, () =>
+              applyBulkWhatsAppButtonReply({ phone: senderPhone, inbound, profileName, resolved: buttonReply }),
+            );
             campaignBotHandled = Boolean(bulkButton?.flowStarted);
             if (!extractTemplateButtonLabel(inbound) && textBody) {
               await markBulkAutoReply(senderPhone, textBody);

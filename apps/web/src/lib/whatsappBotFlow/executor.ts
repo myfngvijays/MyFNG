@@ -9,6 +9,12 @@ import {
 import { upsertFlowSession, getFlowSession, type FlowSessionRecord } from './sessionStore';
 import type { WhatsAppBrainConfig } from './brainConfig';
 import { isRsaRelatedMessage } from './rsaIntent';
+import {
+  branchAfterTemplateOrButtons,
+  edgeMatchesButtonTap,
+  getNodeType,
+  outgoingEdges,
+} from './templateButtonFlow';
 import { performWhatsAppHandoff } from './handoff';
 import { sendBrainOutboundMessage } from './sessionWindow';
 import { addLeadTags, ensureTagIdsByNames, replaceLeadTags, stampFreshOnMeta } from '@/lib/telecaller/crmLeadTagsApply';
@@ -31,6 +37,8 @@ export type FlowExecuteInput = {
 
 export type FlowExecuteResult = {
   handled: boolean;
+  /** The flow ran its path, even if no block sent a message. */
+  ran?: boolean;
   skippedReason?: string;
   reply?: string;
   sent?: boolean;
@@ -215,14 +223,6 @@ export async function loadActivePublishedFlow(config: WhatsAppBrainConfig): Prom
   };
 }
 
-function getNodeType(node: BotFlowNode): string {
-  return String(node.data?.nodeType || node.type || 'message');
-}
-
-function outgoingEdges(graph: BotFlowGraph, nodeId: string): BotFlowEdge[] {
-  return graph.edges.filter((edge) => edge.source === nodeId);
-}
-
 function resolveTemplateParams(mapping: unknown, variables: Record<string, unknown>): string[] {
   const list = Array.isArray(mapping) ? mapping : [];
   return list.map((item) => {
@@ -299,22 +299,6 @@ async function performHandoff(
   });
 }
 
-function edgeMatchesReply(label: string, message: string) {
-  const wanted = label.trim().toLowerCase();
-  const got = message.trim().toLowerCase();
-  if (!wanted || !got) return false;
-  return got === wanted || got === wanted.slice(0, 20);
-}
-
-function edgeMatchesButtonTap(edge: BotFlowEdge, message: string) {
-  const candidates = [edge.label, edge.sourceHandle];
-  return candidates.some((raw) => edgeMatchesReply(String(raw || ''), message));
-}
-
-function branchAfterTemplateOrButtons(graph: BotFlowGraph, nodeId: string, message: string) {
-  return outgoingEdges(graph, nodeId).find((edge) => edgeMatchesButtonTap(edge, message))?.target || null;
-}
-
 export async function continueWaitingBotFlow(input: {
   phone: string;
   message: string;
@@ -372,11 +356,13 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
   if (!trigger) return { handled: false, skippedReason: 'flow_missing_trigger' };
 
   let buttonBranch: string | null = null;
+  let tappedNodeId: string | null = null;
   if (input.forceStart && message && trigger) {
     const startId = outgoingEdges(graph, trigger.id)[0]?.target || null;
     const startNode = startId ? graph.nodes.find((node) => node.id === startId) : null;
     const startType = startNode ? getNodeType(startNode) : '';
     if (startId && (startType === 'template' || startType === 'buttons')) {
+      tappedNodeId = startId;
       buttonBranch = branchAfterTemplateOrButtons(graph, startId, message);
     }
   }
@@ -402,6 +388,7 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
   if (!currentNodeId) return { handled: false, skippedReason: 'flow_no_start_node' };
 
   const replies: string[] = [];
+  let flowLeadId = '';
   let sent = false;
   let steps = 0;
   let terminalStatus: 'ACTIVE' | 'WAITING' | 'COMPLETED' | 'HANDOFF' | null = null;
@@ -502,7 +489,8 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
 
     if (nodeType === 'template') {
       const templateName = String(node.data?.templateName || '').trim();
-      if (input.forceStart && message) {
+      // The template the customer just replied to is not sent again. Later templates are.
+      if (input.forceStart && message && node.id === tappedNodeId) {
         const branch = branchAfterTemplateOrButtons(graph, node.id, message);
         if (branch) {
           currentNodeId = branch;
@@ -594,10 +582,15 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
           const digits = String(phone || '').replace(/\D/g, '');
           const local10 = digits.slice(-10);
           const result = await freshOrCreateLead(db, local10, variables, disposition, status);
+          if (result.lead?.id) flowLeadId = String(result.lead.id);
           trace.push(result.created ? 'update_lead:created' : 'update_lead:fresh');
           if (result.lead?.id && disposition === 'FRESH') {
-            await pushLeadToTelecrm(db, result.lead, String(variables.button || 'WhatsApp'));
-            trace.push('update_lead:telecrm');
+            try {
+              await pushLeadToTelecrm(db, result.lead, String(variables.button || 'WhatsApp'));
+              trace.push('update_lead:telecrm');
+            } catch (err) {
+              trace.push(`update_lead:telecrm_error:${(err as Error)?.message || 'failed'}`);
+            }
           }
         } catch (err) {
           trace.push(`update_lead:error:${(err as Error)?.message || 'failed'}`);
@@ -624,7 +617,10 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
           const db = getAdminDb();
           const digits = String(phone || '').replace(/\D/g, '');
           const local10 = digits.slice(-10);
-          const { data: lead } = await db
+          // Tag the same lead "Lead fresh" just worked on; else the newest one for this number.
+          const { data: lead } = flowLeadId
+            ? { data: { id: flowLeadId } }
+            : await db
             .from('service_leads')
             .select('id')
             .or(`customer_phone.ilike.%${local10}%`)
@@ -641,14 +637,19 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
                 })
               : [];
             const tagIds = [...fromNames, ...tagIdsDirect];
-            if (tagMode === 'replace') await replaceLeadTags(String(lead.id), tagIds);
-            else await addLeadTags(String(lead.id), tagIds);
+            if (!tagIds.length) throw new Error('tag not found and could not be created');
+            const tagged =
+              tagMode === 'replace'
+                ? await replaceLeadTags(String(lead.id), tagIds)
+                : await addLeadTags(String(lead.id), tagIds);
+            if (!tagged.ok) throw new Error(tagged.error || 'tag save failed');
             trace.push(`apply_tags:${tagMode}_ok`);
           } else {
             trace.push('apply_tags:no_lead');
           }
         } catch (err) {
           trace.push(`apply_tags:error:${(err as Error)?.message || 'failed'}`);
+          console.error('[bot-flow] apply_tags failed', { flowId: loaded.flowId, tagNames, error: (err as Error)?.message });
         }
       }
       currentNodeId = outgoingEdges(graph, node.id)[0]?.target || null;
@@ -721,14 +722,19 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
   }
 
   const nextStatus = terminalStatus || 'ACTIVE';
-  session = await upsertFlowSession({
-    phone,
-    flow_id: loaded.flowId,
-    version_id: loaded.versionId,
-    current_node_id: currentNodeId,
-    status: nextStatus,
-    variables,
-  });
+  try {
+    session = await upsertFlowSession({
+      phone,
+      flow_id: loaded.flowId,
+      version_id: loaded.versionId,
+      current_node_id: currentNodeId,
+      status: nextStatus,
+      variables,
+    });
+  } catch (err) {
+    // Blocks already ran. Failing here must not make the caller answer a second time.
+    console.error('[bot-flow] session save failed', (err as Error)?.message);
+  }
 
   const runStatus =
     nextStatus === 'HANDOFF' || nextStatus === 'COMPLETED' || replies.length > 0 ? 'SUCCESS' : 'SKIPPED';
@@ -773,11 +779,12 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
   }
 
   if (replies.length === 0) {
-    return { handled: false, skippedReason: 'flow_no_reply', trace, session };
+    return { handled: false, ran: true, skippedReason: 'flow_no_reply', trace, session };
   }
 
   return {
     handled: true,
+    ran: true,
     reply: replies.join('\n\n'),
     sent,
     trace,
