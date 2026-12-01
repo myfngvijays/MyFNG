@@ -46,6 +46,34 @@ export async function markBulkAutoReply(rawPhone: string, text: string) {
   return { matched: true };
 }
 
+async function resolveCampaignButtonFlowId(
+  db: any,
+  templateName: string,
+  buttonLabel: string,
+): Promise<string | null> {
+  const wanted = String(buttonLabel || '').trim().toLowerCase();
+  if (!wanted || !templateName) return null;
+
+  const names = new Set<string>([String(templateName).trim()]);
+  const tmpl = await db
+    .from('whatsapp_templates')
+    .select('template_name, meta')
+    .ilike('template_name', templateName)
+    .maybeSingle();
+  const sendName = String(tmpl.data?.meta?.send_name || '').trim();
+  if (sendName) names.add(sendName);
+  if (tmpl.data?.template_name) names.add(String(tmpl.data.template_name).trim());
+
+  const mappingRows = await db.from('wa_bulk_button_flows').select('template_name, button_text, bot_flow_id');
+  if (mappingRows.error) return null;
+  const mappingRow = (mappingRows.data || []).find(
+    (row: { template_name?: string; button_text?: string; bot_flow_id?: string }) =>
+      names.has(String(row.template_name || '').trim())
+      && String(row.button_text || '').trim().toLowerCase() === wanted,
+  );
+  return mappingRow?.bot_flow_id ? String(mappingRow.bot_flow_id) : null;
+}
+
 export function extractTemplateButtonLabel(inbound: any): string {
   const button = inbound?.button;
   if (button && typeof button === 'object') {
@@ -118,6 +146,8 @@ export async function applyBulkWhatsAppButtonReply(input: {
   const createsLead = mapping?.action === 'create_lead';
   const tag = String(mapping?.tag || label).trim() || label;
   let createdLeadId: string | null = null;
+  const flowId = await resolveCampaignButtonFlowId(db, templateName, label);
+  const workflowHandlesLead = Boolean(flowId);
 
   if (recipient?.id) {
     await db
@@ -126,7 +156,7 @@ export async function applyBulkWhatsAppButtonReply(input: {
       .eq('id', recipient.id);
   }
 
-  if (createsLead) {
+  if (createsLead && !workflowHandlesLead) {
   const phone10 = phone.slice(-10);
   const contact = await db.from('wa_bulk_contacts').select('name, fields').eq('phone', phone).maybeSingle();
   const fields = contact.data?.fields && typeof contact.data.fields === 'object' ? contact.data.fields : {};
@@ -200,7 +230,7 @@ export async function applyBulkWhatsAppButtonReply(input: {
   }
   }
 
-  if (!/not\s*interested/i.test(label)) {
+  if (!workflowHandlesLead && !/not\s*interested/i.test(label)) {
     try {
       const { markWhatsAppLeadFresh } = await import('@/lib/whatsappBotFlow/executor');
       await markWhatsAppLeadFresh(phone, {
@@ -213,17 +243,8 @@ export async function applyBulkWhatsAppButtonReply(input: {
     }
   }
 
-  let flowId: string | null = null;
   let flowStarted = false;
   try {
-    const mappingRows = await db
-      .from('wa_bulk_button_flows')
-      .select('button_text, bot_flow_id')
-      .eq('template_name', templateName);
-    const mappingRow = (mappingRows.data || []).find(
-      (row: { button_text?: string }) => String(row.button_text || '').trim().toLowerCase() === wanted,
-    );
-    flowId = mappingRow?.bot_flow_id ? String(mappingRow.bot_flow_id) : null;
     if (flowId) {
       const contact = await db.from('wa_bulk_contacts').select('name, fields').eq('phone', phone).maybeSingle();
       const fields = contact.data?.fields && typeof contact.data.fields === 'object' ? contact.data.fields : {};

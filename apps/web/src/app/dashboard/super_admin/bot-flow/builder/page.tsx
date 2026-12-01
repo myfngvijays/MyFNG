@@ -37,6 +37,7 @@ import FlowCardNode from '@/components/shared/bot-flow/FlowCardNode';
 import RemovableEdge from '@/components/shared/bot-flow/RemovableEdge';
 import PropertiesPanel from '@/components/shared/bot-flow/PropertiesPanel';
 import ValidationPanel from '@/components/shared/bot-flow/ValidationPanel';
+import SearchableListSelect from '@/components/shared/SearchableListSelect';
 import { createDefaultBotFlowGraph, validateBotFlowGraph } from '@/lib/whatsappBotFlow/validation';
 
 type BotFlow = {
@@ -178,6 +179,9 @@ function BotFlowBuilderPage() {
   const [templateOptions, setTemplateOptions] = useState<TemplateOption[]>([]);
   const [showHelp, setShowHelp] = useState(true);
   const [deletingFlow, setDeletingFlow] = useState(false);
+  const [flowNameDraft, setFlowNameDraft] = useState('');
+  const [renamingFlow, setRenamingFlow] = useState(false);
+  const [savingFlowName, setSavingFlowName] = useState(false);
 
   function normalizedGraph() {
     return {
@@ -207,6 +211,54 @@ function BotFlowBuilderPage() {
       return item.label.toLowerCase().includes(q);
     });
   }, [activeTab, searchText]);
+
+  const flowSwitchOptions = useMemo(
+    () =>
+      flows.map((flow) => ({
+        value: flow.id,
+        label: `${flow.name} · ${flow.status}`,
+        searchText: flow.name,
+      })),
+    [flows],
+  );
+
+  useEffect(() => {
+    setFlowNameDraft(currentFlow?.name || '');
+    setRenamingFlow(false);
+  }, [currentFlow?.id, currentFlow?.name]);
+
+  const saveFlowName = async () => {
+    if (!selectedFlowId) return;
+    const trimmed = flowNameDraft.trim();
+    if (!trimmed) {
+      setFlowNameDraft(currentFlow?.name || '');
+      setRenamingFlow(false);
+      return;
+    }
+    if (trimmed === currentFlow?.name) {
+      setRenamingFlow(false);
+      return;
+    }
+    setSavingFlowName(true);
+    try {
+      const res = await fetch(`/api/whatsapp/bot-flow/${selectedFlowId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Rename failed');
+      toast.success('Workflow renamed');
+      setFlows((prev) => prev.map((flow) => (flow.id === selectedFlowId ? { ...flow, name: trimmed } : flow)));
+      setRenamingFlow(false);
+    } catch (error: any) {
+      toast.error(error?.message || 'Rename failed');
+      setFlowNameDraft(currentFlow?.name || '');
+      setRenamingFlow(false);
+    } finally {
+      setSavingFlowName(false);
+    }
+  };
 
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
@@ -583,24 +635,59 @@ function BotFlowBuilderPage() {
           ← Workflows
         </Link>
         <div className="h-5 w-px bg-slate-200" />
-        <div className="min-w-0">
-          <p className="truncate text-sm font-bold text-slate-900">{currentFlow?.name || 'Workflow'}</p>
+        <div className="min-w-0 max-w-[min(100%,320px)]">
+          <div className="flex items-center gap-1">
+            {renamingFlow ? (
+              <input
+                value={flowNameDraft}
+                onChange={(event) => setFlowNameDraft(event.target.value)}
+                onBlur={() => void saveFlowName()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void saveFlowName();
+                  }
+                  if (event.key === 'Escape') {
+                    setFlowNameDraft(currentFlow?.name || '');
+                    setRenamingFlow(false);
+                  }
+                }}
+                disabled={savingFlowName}
+                className="w-full min-w-[180px] rounded-lg border border-violet-300 px-2 py-1 text-sm font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-violet-200"
+                autoFocus
+                maxLength={120}
+              />
+            ) : (
+              <>
+                <p className="truncate text-sm font-bold text-slate-900">{currentFlow?.name || 'Workflow'}</p>
+                <button
+                  type="button"
+                  title="Rename workflow"
+                  disabled={locked || !selectedFlowId}
+                  onClick={() => setRenamingFlow(true)}
+                  className="shrink-0 rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
           <p className="text-[11px] text-slate-500">
             {loading ? 'Loading…' : dirty ? 'Unsaved changes' : 'Saved'} · {locked ? 'Read-only' : 'Editing'}
           </p>
         </div>
 
-        <select
-          className="ml-2 max-w-[200px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
-          value={selectedFlowId}
-          onChange={(e) => setSelectedFlowId(e.target.value)}
-        >
-          {flows.map((flow) => (
-            <option key={flow.id} value={flow.id}>
-              {flow.name}
-            </option>
-          ))}
-        </select>
+        <div className="w-[200px] shrink-0">
+          <SearchableListSelect
+            value={selectedFlowId}
+            onChange={setSelectedFlowId}
+            options={flowSwitchOptions}
+            placeholder="Switch workflow"
+            searchPlaceholder="Search workflows…"
+            listMaxHeight="max-h-40"
+            buttonClassName="bg-slate-50 py-1.5"
+          />
+        </div>
         <select
           className="max-w-[160px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
           value={selectedVersionId}

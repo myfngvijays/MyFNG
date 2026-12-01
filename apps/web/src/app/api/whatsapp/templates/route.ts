@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
+import {
+  buildWhatsAppTemplateComponents,
+  createWhatsAppTemplateOnMeta,
+  type TemplateButtonInput,
+} from '@/lib/services/whatsappTemplateMetaCreate';
+import { getResolvedWhatsAppAgentsCredentials } from '@/lib/whatsappAgents/shared/envConfigStore';
 
 const ALLOWED_ADMIN_ROLES = ['SUPER_ADMIN', 'SUB_ADMIN'];
 const ALLOWED_TEMPLATE_READ_ROLES = [
@@ -83,58 +89,22 @@ function normalizeTemplateName(input: string) {
     .replace(/[^a-z0-9_]/g, '');
 }
 
-async function createTemplateOnMeta(payload: {
-  template_name: string;
-  language_code: string;
-  category: string;
-  body_text: string;
-}) {
-  if (!WHATSAPP_ACCESS_TOKEN) {
-    throw new Error('WHATSAPP_ACCESS_TOKEN is not configured');
-  }
-  if (!WHATSAPP_BUSINESS_ACCOUNT_ID) {
-    throw new Error('WHATSAPP_BUSINESS_ACCOUNT_ID is not configured');
-  }
-
-  const response = await fetch(`${WHATSAPP_API_URL}/${WHATSAPP_BUSINESS_ACCOUNT_ID}/message_templates`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${WHATSAPP_ACCESS_TOKEN}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      name: payload.template_name,
-      language: payload.language_code,
-      category: payload.category,
-      components: [
-        {
-          type: 'BODY',
-          text: payload.body_text,
-        },
-      ],
-    }),
-    cache: 'no-store',
-  });
-
-  const metaResult = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const msg =
-      String(metaResult?.error?.error_user_msg || metaResult?.error?.message || '').trim() ||
-      'Failed to create template on Meta';
-    throw new Error(msg);
-  }
-
-  return metaResult;
-}
-
 async function verifyTemplateOnMeta(templateName: string) {
-  const url = `${WHATSAPP_API_URL}/${WHATSAPP_BUSINESS_ACCOUNT_ID}/message_templates?fields=id,name,status,language,category&limit=50&name=${encodeURIComponent(
+  const creds = await getResolvedWhatsAppAgentsCredentials(true);
+  const accessToken = String(creds.whatsapp_access_token || WHATSAPP_ACCESS_TOKEN || '').trim();
+  const wabaId = String(creds.whatsapp_business_account_id || WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim();
+  const apiUrl = String(creds.whatsapp_api_url || WHATSAPP_API_URL || 'https://graph.facebook.com/v21.0').replace(/\/$/, '');
+  if (!accessToken || !wabaId) {
+    throw new Error('WhatsApp credentials are not configured');
+  }
+
+  const url = `${apiUrl}/${wabaId}/message_templates?fields=id,name,status,language,category&limit=50&name=${encodeURIComponent(
     templateName
   )}`;
   const response = await fetch(url, {
     method: 'GET',
     headers: {
-      Authorization: `Bearer ${WHATSAPP_ACCESS_TOKEN}`,
+      Authorization: `Bearer ${accessToken}`,
     },
     cache: 'no-store',
   });
@@ -235,6 +205,12 @@ export async function POST(request: NextRequest) {
     const exampleValues = Array.isArray(body?.example_values)
       ? body.example_values.map((v: unknown) => String(v || '').trim()).filter(Boolean)
       : [];
+    const headerFormat = String(body?.header_format || '').trim().toUpperCase();
+    const headerText = String(body?.header_text || '').trim();
+    const headerHandle = String(body?.header_handle || '').trim();
+    const headerPreviewUrl = String(body?.header_preview_url || '').trim();
+    const footer = String(body?.footer || '').trim();
+    const buttons = (Array.isArray(body?.buttons) ? body.buttons : []) as TemplateButtonInput[];
 
     if (!templateName) {
       return NextResponse.json({ error: 'template_name is required' }, { status: 400 });
@@ -243,12 +219,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'body_text is required' }, { status: 400 });
     }
 
+    const components = buildWhatsAppTemplateComponents({
+      body_text: bodyText,
+      example_values: exampleValues,
+      header_format: headerFormat as '' | 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT',
+      header_text: headerText,
+      header_handle: headerHandle,
+      footer,
+      buttons,
+    });
+
     // Create template on Meta first so local DB stays aligned with WABA source of truth.
-    const metaCreated = await createTemplateOnMeta({
+    const metaCreated = await createWhatsAppTemplateOnMeta({
       template_name: templateName,
       language_code: languageCode,
       category,
-      body_text: bodyText,
+      components,
     });
     const verified = await verifyTemplateOnMeta(templateName);
     if (!verified) {
@@ -279,10 +265,14 @@ export async function POST(request: NextRequest) {
           template_id: verified?.id || metaCreated?.id || null,
           category: verified?.category || metaCreated?.category || category,
           language: verified?.language || metaCreated?.language || languageCode,
+          footer: footer || null,
+          header_image_url: headerPreviewUrl || null,
+          meta_components: components,
           created_at: new Date().toISOString(),
           raw: {
             create_response: metaCreated,
             verify_response: verified,
+            components,
           },
         },
         created_by: auth.userProfile.id,

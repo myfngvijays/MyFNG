@@ -228,7 +228,14 @@ export default function WhatsAppTemplateManager() {
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [togglingTelecallerId, setTogglingTelecallerId] = useState<string | null>(null);
-  const [form, setForm] = useState({
+  type CreateButtonRow = {
+    type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+    text: string;
+    url: string;
+    phone: string;
+  };
+
+  const emptyCreateForm = () => ({
     template_name: '',
     display_name: '',
     language_code: 'en',
@@ -236,7 +243,16 @@ export default function WhatsAppTemplateManager() {
     body_text: '',
     variable_keys: '',
     example_values: '',
+    header_format: '' as '' | 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT',
+    header_text: '',
+    header_handle: '',
+    header_preview_url: '',
+    footer: '',
+    buttons: [] as CreateButtonRow[],
   });
+
+  const [form, setForm] = useState(emptyCreateForm);
+  const [uploadingHeader, setUploadingHeader] = useState(false);
 
   const templatePreview = useMemo(() => {
     let output = form.body_text;
@@ -396,6 +412,33 @@ export default function WhatsAppTemplateManager() {
     setFilterDate('');
   };
 
+  async function uploadHeaderSample(file: File) {
+    const format = form.header_format;
+    if (!['IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) {
+      toast.error('Choose image, video, or document header first');
+      return;
+    }
+    setUploadingHeader(true);
+    try {
+      const body = new FormData();
+      body.set('file', file);
+      body.set('header_format', format);
+      const res = await fetch('/api/whatsapp/templates/upload-header-sample', { method: 'POST', body });
+      const json = await res.json();
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Upload failed');
+      setForm((current) => ({
+        ...current,
+        header_handle: String(json.header_handle || ''),
+        header_preview_url: String(json.preview_url || current.header_preview_url || ''),
+      }));
+      toast.success('Sample media uploaded to Meta');
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not upload sample media');
+    } finally {
+      setUploadingHeader(false);
+    }
+  }
+
   const handleCreate = async () => {
     if (!form.template_name.trim()) {
       toast.error('Template name required');
@@ -403,6 +446,10 @@ export default function WhatsAppTemplateManager() {
     }
     if (!form.body_text.trim()) {
       toast.error('Template body required');
+      return;
+    }
+    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(form.header_format) && !form.header_handle.trim()) {
+      toast.error('Upload a sample file for the media header');
       return;
     }
 
@@ -422,6 +469,19 @@ export default function WhatsAppTemplateManager() {
           .split(',')
           .map((v) => v.trim())
           .filter(Boolean),
+        header_format: form.header_format || undefined,
+        header_text: form.header_text || undefined,
+        header_handle: form.header_handle || undefined,
+        header_preview_url: form.header_preview_url || undefined,
+        footer: form.footer || undefined,
+        buttons: form.buttons
+          .map((row) => ({
+            type: row.type,
+            text: row.text.trim(),
+            url: row.type === 'URL' ? row.url.trim() : undefined,
+            phone_number: row.type === 'PHONE_NUMBER' ? row.phone.trim() : undefined,
+          }))
+          .filter((row) => row.text),
       };
       const res = await fetch('/api/whatsapp/templates', {
         method: 'POST',
@@ -431,15 +491,8 @@ export default function WhatsAppTemplateManager() {
       const data = await res.json();
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Failed to create template');
       toast.success(data?.message || 'Template created');
-      setForm({
-        template_name: '',
-        display_name: '',
-        language_code: 'en',
-        category: 'UTILITY',
-        body_text: '',
-        variable_keys: '',
-        example_values: '',
-      });
+      setForm(emptyCreateForm());
+      setCreateStep(1);
       setShowCreateForm(false);
       await loadTemplates(true);
     } catch (error: any) {
@@ -867,6 +920,73 @@ export default function WhatsAppTemplateManager() {
                   <div className="rounded-lg border bg-white p-3">
                     <div className="space-y-3">
                       <div>
+                        <label className="mb-1 block text-xs font-semibold text-gray-700">Header</label>
+                        <select
+                          className="w-full rounded-lg border bg-white px-3 py-2 text-sm"
+                          value={form.header_format}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              header_format: e.target.value as typeof f.header_format,
+                              header_text: '',
+                              header_handle: '',
+                              header_preview_url: '',
+                            }))
+                          }
+                        >
+                          <option value="">No header (text-only)</option>
+                          <option value="TEXT">Text header</option>
+                          <option value="IMAGE">Image header (marketing / utility media)</option>
+                          <option value="VIDEO">Video header (MP4)</option>
+                          <option value="DOCUMENT">Document header (PDF)</option>
+                        </select>
+                      </div>
+                      {form.header_format === 'TEXT' ? (
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-gray-700">Header text</label>
+                          <input
+                            className="w-full rounded-lg border px-3 py-2 text-sm"
+                            maxLength={60}
+                            placeholder="Reminder from My FNG"
+                            value={form.header_text}
+                            onChange={(e) => setForm((f) => ({ ...f, header_text: e.target.value }))}
+                          />
+                        </div>
+                      ) : null}
+                      {['IMAGE', 'VIDEO', 'DOCUMENT'].includes(form.header_format) ? (
+                        <div className="rounded-lg border border-dashed border-emerald-200 bg-emerald-50/40 p-3">
+                          <p className="text-xs text-gray-700">
+                            Meta needs a <span className="font-semibold">sample file</span> at create time (same type as
+                            your campaign header).
+                          </p>
+                          <input
+                            type="file"
+                            accept={
+                              form.header_format === 'IMAGE'
+                                ? 'image/jpeg,image/png,image/webp'
+                                : form.header_format === 'VIDEO'
+                                  ? 'video/mp4'
+                                  : 'application/pdf'
+                            }
+                            disabled={uploadingHeader || saving}
+                            className="mt-2 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (file) void uploadHeaderSample(file);
+                              event.target.value = '';
+                            }}
+                          />
+                          {form.header_handle ? (
+                            <p className="mt-2 text-xs font-medium text-emerald-700">Sample uploaded ✓</p>
+                          ) : (
+                            <p className="mt-2 text-xs text-amber-800">Upload required before submit.</p>
+                          )}
+                          {form.header_preview_url ? (
+                            <img src={form.header_preview_url} alt="" className="mt-2 max-h-40 rounded-lg object-contain" />
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div>
                         <label className="mb-1 block text-xs font-semibold text-gray-700">
                           Template Body (use {'{{1}}'}, {'{{2}}'})
                         </label>
@@ -875,6 +995,16 @@ export default function WhatsAppTemplateManager() {
                           placeholder="Hello {{1}}, your booking {{2}} is confirmed."
                           value={form.body_text}
                           onChange={(e) => setForm((f) => ({ ...f, body_text: e.target.value }))}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-gray-700">Footer (optional)</label>
+                        <input
+                          className="w-full rounded-lg border px-3 py-2 text-sm"
+                          maxLength={60}
+                          placeholder="My FNG Autocare"
+                          value={form.footer}
+                          onChange={(e) => setForm((f) => ({ ...f, footer: e.target.value }))}
                         />
                       </div>
                       <div>
@@ -903,9 +1033,104 @@ export default function WhatsAppTemplateManager() {
                   <div className="rounded-lg border bg-white p-3">
                     <p className="text-sm font-semibold text-gray-900">Buttons</p>
                     <p className="mt-1 text-xs text-gray-600">
-                      Quick reply or CTA buttons can be extended in next update. For now, base template can be
-                      created and synced/published.
+                      Quick reply (max 3) <span className="text-gray-400">or</span> call-to-action URL / phone (max 2).
+                      Do not mix both types in one template.
                     </p>
+                    <div className="mt-3 space-y-2">
+                      {form.buttons.map((row, index) => (
+                        <div key={`btn-${index}`} className="grid gap-2 rounded-lg border bg-gray-50 p-2 sm:grid-cols-[120px_1fr_1fr_auto]">
+                          <select
+                            className="rounded-lg border bg-white px-2 py-2 text-xs"
+                            value={row.type}
+                            onChange={(e) =>
+                              setForm((f) => ({
+                                ...f,
+                                buttons: f.buttons.map((item, itemIndex) =>
+                                  itemIndex === index
+                                    ? { ...item, type: e.target.value as CreateButtonRow['type'] }
+                                    : item,
+                                ),
+                              }))
+                            }
+                          >
+                            <option value="QUICK_REPLY">Quick reply</option>
+                            <option value="URL">Website URL</option>
+                            <option value="PHONE_NUMBER">Call phone</option>
+                          </select>
+                          <input
+                            className="rounded-lg border bg-white px-2 py-2 text-xs"
+                            maxLength={25}
+                            placeholder="Button label"
+                            value={row.text}
+                            onChange={(e) =>
+                              setForm((f) => ({
+                                ...f,
+                                buttons: f.buttons.map((item, itemIndex) =>
+                                  itemIndex === index ? { ...item, text: e.target.value } : item,
+                                ),
+                              }))
+                            }
+                          />
+                          {row.type === 'URL' ? (
+                            <input
+                              className="rounded-lg border bg-white px-2 py-2 text-xs sm:col-span-1"
+                              placeholder="https://myfng.in/..."
+                              value={row.url}
+                              onChange={(e) =>
+                                setForm((f) => ({
+                                  ...f,
+                                  buttons: f.buttons.map((item, itemIndex) =>
+                                    itemIndex === index ? { ...item, url: e.target.value } : item,
+                                  ),
+                                }))
+                              }
+                            />
+                          ) : row.type === 'PHONE_NUMBER' ? (
+                            <input
+                              className="rounded-lg border bg-white px-2 py-2 text-xs"
+                              placeholder="919594996161"
+                              value={row.phone}
+                              onChange={(e) =>
+                                setForm((f) => ({
+                                  ...f,
+                                  buttons: f.buttons.map((item, itemIndex) =>
+                                    itemIndex === index ? { ...item, phone: e.target.value } : item,
+                                  ),
+                                }))
+                              }
+                            />
+                          ) : (
+                            <span className="hidden text-xs text-gray-400 sm:block">—</span>
+                          )}
+                          <button
+                            type="button"
+                            className="rounded-lg border px-2 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                            onClick={() =>
+                              setForm((f) => ({
+                                ...f,
+                                buttons: f.buttons.filter((_, itemIndex) => itemIndex !== index),
+                              }))
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                        onClick={() =>
+                          setForm((f) => ({
+                            ...f,
+                            buttons: [...f.buttons, { type: 'QUICK_REPLY', text: '', url: '', phone: '' }],
+                          }))
+                        }
+                        disabled={form.buttons.length >= 3}
+                      >
+                        <Plus className="mr-1 h-3.5 w-3.5" />
+                        Add button
+                      </button>
+                    </div>
                   </div>
                 ) : null}
 
@@ -952,6 +1177,11 @@ export default function WhatsAppTemplateManager() {
               <div className="rounded-lg border bg-white p-3">
                 <p className="text-sm font-semibold text-gray-900">Template Preview</p>
                 <div className="mt-3">
+                  {form.header_preview_url ? (
+                    <img src={form.header_preview_url} alt="" className="mb-2 max-h-36 w-full rounded-lg object-cover" />
+                  ) : form.header_text ? (
+                    <p className="mb-2 text-sm font-semibold text-gray-900">{form.header_text}</p>
+                  ) : null}
                   <WhatsAppTemplateBubble
                     template={{
                       template_name: form.template_name || 'new_template',
@@ -959,6 +1189,21 @@ export default function WhatsAppTemplateManager() {
                       example_values: [],
                     }}
                   />
+                  {form.footer ? <p className="mt-2 text-[11px] text-gray-500">{form.footer}</p> : null}
+                  {form.buttons.filter((b) => b.text.trim()).length ? (
+                    <div className="mt-2 space-y-1">
+                      {form.buttons
+                        .filter((b) => b.text.trim())
+                        .map((b) => (
+                          <div
+                            key={`${b.type}-${b.text}`}
+                            className="rounded-lg bg-white py-1.5 text-center text-xs font-medium text-[#027eb5] shadow-sm"
+                          >
+                            {b.text}
+                          </div>
+                        ))}
+                    </div>
+                  ) : null}
                 </div>
                 <div className="mt-3 text-xs text-gray-600">
                   <p>

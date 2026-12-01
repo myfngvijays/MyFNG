@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import SearchableListSelect from '@/components/shared/SearchableListSelect';
 import { writeStoredWaAccountId } from '@/lib/whatsapp/accountSelection';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
@@ -455,6 +456,19 @@ export default function BulkWhatsAppPage() {
       return `${template.display_name || ''} ${template.template_name} ${template.body_text || ''}`.toLowerCase().includes(q);
     });
   }, [accountTemplates, templateQuery]);
+
+  const campaignTemplateOptions = useMemo(
+    () =>
+      accountTemplates
+        .filter(hasReplyButtons)
+        .map((template, index) => ({
+          value: template.template_name,
+          label: `${index + 1}. ${template.display_name || template.template_name} · ${statusOf(template)}`,
+          disabled: statusOf(template) !== 'APPROVED',
+          searchText: `${template.template_name} ${template.display_name || ''} ${template.body_text || ''}`,
+        })),
+    [accountTemplates],
+  );
 
   async function syncAccountTemplates(id: string) {
     setBusy(true);
@@ -1539,14 +1553,19 @@ export default function BulkWhatsAppPage() {
               </label>
               <label className="block text-xs font-semibold text-gray-500">
                 Template
-                <select value={templateName} onChange={(event) => { setTemplateName(event.target.value); setCampaignReady(false); }} className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal text-gray-900">
-                  <option value="">Choose an approved template</option>
-                  {accountTemplates.filter(hasReplyButtons).map((template, index) => (
-                    <option key={template.template_name} value={template.template_name} disabled={statusOf(template) !== 'APPROVED'}>
-                      {index + 1}. {template.display_name || template.template_name} · {statusOf(template)}
-                    </option>
-                  ))}
-                </select>
+                <span className="mt-1 block">
+                  <SearchableListSelect
+                    value={templateName}
+                    onChange={(value) => {
+                      setTemplateName(value);
+                      setCampaignReady(false);
+                    }}
+                    options={campaignTemplateOptions}
+                    emptyOptionLabel="Choose an approved template"
+                    searchPlaceholder="Search templates…"
+                    buttonClassName="text-sm py-2"
+                  />
+                </span>
               </label>
               {needsImage ? (
                 <label className="block text-xs font-semibold text-gray-500">

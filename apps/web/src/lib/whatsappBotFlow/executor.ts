@@ -306,6 +306,15 @@ function edgeMatchesReply(label: string, message: string) {
   return got === wanted || got === wanted.slice(0, 20);
 }
 
+function edgeMatchesButtonTap(edge: BotFlowEdge, message: string) {
+  const candidates = [edge.label, edge.sourceHandle];
+  return candidates.some((raw) => edgeMatchesReply(String(raw || ''), message));
+}
+
+function branchAfterTemplateOrButtons(graph: BotFlowGraph, nodeId: string, message: string) {
+  return outgoingEdges(graph, nodeId).find((edge) => edgeMatchesButtonTap(edge, message))?.target || null;
+}
+
 export async function continueWaitingBotFlow(input: {
   phone: string;
   message: string;
@@ -368,7 +377,7 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
     const startNode = startId ? graph.nodes.find((node) => node.id === startId) : null;
     const startType = startNode ? getNodeType(startNode) : '';
     if (startId && (startType === 'template' || startType === 'buttons')) {
-      buttonBranch = outgoingEdges(graph, startId).find((edge) => edgeMatchesReply(String(edge.label || ''), message))?.target || null;
+      buttonBranch = branchAfterTemplateOrButtons(graph, startId, message);
     }
   }
 
@@ -376,7 +385,7 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
   if (canResume && waitingSession?.current_node_id) {
     const waitingEdges = outgoingEdges(graph, waitingSession.current_node_id);
     resumeTarget = (
-      waitingEdges.find((edge) => edgeMatchesReply(String(edge.label || ''), message))
+      waitingEdges.find((edge) => edgeMatchesButtonTap(edge, message))
       || (waitingEdges.length === 1 ? waitingEdges[0] : null)
     )?.target || null;
     if (!resumeTarget) return { handled: false, skippedReason: 'waiting_no_match' };
@@ -493,6 +502,15 @@ export async function executeBotFlow(input: FlowExecuteInput): Promise<FlowExecu
 
     if (nodeType === 'template') {
       const templateName = String(node.data?.templateName || '').trim();
+      if (input.forceStart && message) {
+        const branch = branchAfterTemplateOrButtons(graph, node.id, message);
+        if (branch) {
+          currentNodeId = branch;
+          continue;
+        }
+        trace.push('template:skip_resend_no_branch');
+        return { handled: false, skippedReason: 'template_button_no_branch', trace, sent };
+      }
       if (templateName && !input.dryRun) {
         const params = resolveTemplateParams(node.data?.templateParamsMapping, variables);
         const res = await sendTemplateMessage({

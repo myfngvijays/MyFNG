@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import SearchableListSelect from '@/components/shared/SearchableListSelect';
 import type { Node } from '@xyflow/react';
 import {
   DEFAULT_API_HEADERS,
@@ -357,6 +358,16 @@ type PropertiesPanelProps = {
 };
 
 export default function PropertiesPanel({ selectedNode, templateOptions, onPatchNodeData }: PropertiesPanelProps) {
+  const templateSelectOptions = useMemo(
+    () =>
+      templateOptions.map((item) => ({
+        value: item.template_name,
+        label: `${item.display_name || item.template_name} (${item.language_code.toUpperCase()}${item.meta?.status ? ` · ${item.meta.status}` : ''})`,
+        searchText: `${item.template_name} ${item.display_name || ''} ${item.language_code}`,
+      })),
+    [templateOptions],
+  );
+
   if (!selectedNode) {
     return (
       <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center">
@@ -421,11 +432,12 @@ export default function PropertiesPanel({ selectedNode, templateOptions, onPatch
         <>
           <div className="space-y-1">
             <label className="text-xs font-medium text-slate-600">Template</label>
-            <select
-              className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs outline-none focus:border-violet-400"
+            <SearchableListSelect
               value={String(data.templateName || '')}
-              onChange={(e) => {
-                const name = e.target.value;
+              emptyOptionLabel="Select template"
+              searchPlaceholder="Search templates…"
+              options={templateSelectOptions}
+              onChange={(name) => {
                 const found = templateOptions.find((item) => item.template_name === name);
                 const buttons = replyButtons(found);
                 onPatchNodeData({
@@ -437,14 +449,7 @@ export default function PropertiesPanel({ selectedNode, templateOptions, onPatch
                   templateParamsMapping: (found?.variable_keys || []).map((_, index) => `{{${index + 1}}}`),
                 });
               }}
-            >
-              <option value="">Select template</option>
-              {templateOptions.map((item) => (
-                <option key={item.id} value={item.template_name}>
-                  {(item.display_name || item.template_name) + ` (${item.language_code.toUpperCase()}${item.meta?.status ? ` · ${item.meta.status}` : ''})`}
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
           <div className="space-y-1">

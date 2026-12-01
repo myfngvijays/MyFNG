@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import SearchableListSelect from '@/components/shared/SearchableListSelect';
 
 type Button = { type: string; text: string; reply: boolean };
 type Template = {
@@ -79,6 +80,16 @@ export default function CampaignButtonBots() {
   const chosen = templates.find((row) => row.template_name === templateName) || null;
   const replyButtons = (chosen?.buttons || []).filter((button) => button.reply);
 
+  const templateSelectOptions = useMemo(
+    () =>
+      templates.map((template) => ({
+        value: template.template_name,
+        label: `${template.display_name || template.template_name} · ${template.status}${template.buttons.length ? ` · ${template.buttons.length} btn` : ''}`,
+        searchText: `${template.template_name} ${template.display_name || ''} ${template.status}`,
+      })),
+    [templates],
+  );
+
   async function save(buttonText: string, flowId: string) {
     setError('');
     setNotice('');
@@ -110,15 +121,16 @@ export default function CampaignButtonBots() {
       {notice ? <p className="mt-3 text-sm text-emerald-700">{notice}</p> : null}
       <label className="mt-3 block text-xs font-semibold text-slate-500">
         Template
-        <select value={templateName} onChange={(event) => setTemplateName(event.target.value)} className="mt-1 w-full max-w-md rounded-lg border px-3 py-2 text-sm font-normal text-slate-900">
-          <option value="">Choose a template</option>
-          {templates.map((template) => (
-            <option key={template.template_name} value={template.template_name}>
-              {template.display_name || template.template_name} · {template.status}
-              {template.buttons.length ? ` · ${template.buttons.length} button${template.buttons.length === 1 ? '' : 's'}` : ''}
-            </option>
-          ))}
-        </select>
+        <span className="mt-1 block max-w-md">
+          <SearchableListSelect
+            value={templateName}
+            onChange={setTemplateName}
+            options={templateSelectOptions}
+            emptyOptionLabel="Choose a template"
+            searchPlaceholder="Search templates…"
+            buttonClassName="text-sm py-2"
+          />
+        </span>
       </label>
 
       {chosen ? (

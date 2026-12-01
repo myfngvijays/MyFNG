@@ -56,6 +56,37 @@ export async function GET(
   }
 }
 
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  try {
+    const { id } = await params;
+    if (!isUuid(id)) return NextResponse.json({ error: 'Invalid flow id' }, { status: 400 });
+
+    const auth = await getDbWithAdmin();
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+    const body = await request.json().catch(() => ({}));
+    const name = String(body?.name || '').trim().slice(0, 120);
+    if (!name) return NextResponse.json({ error: 'Workflow name is required' }, { status: 400 });
+
+    const { data: flow, error } = await auth.db
+      .from('bot_flows')
+      .update({ name, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select('id, name, status, updated_at')
+      .maybeSingle();
+
+    if (error) return NextResponse.json({ error: error.message || 'Failed to rename flow' }, { status: 500 });
+    if (!flow) return NextResponse.json({ error: 'Flow not found' }, { status: 404 });
+
+    return NextResponse.json({ success: true, flow });
+  } catch (error: any) {
+    return NextResponse.json({ error: error?.message || 'Internal server error' }, { status: 500 });
+  }
+}
+
 export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }

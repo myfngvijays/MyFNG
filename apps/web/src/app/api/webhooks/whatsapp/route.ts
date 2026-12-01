@@ -525,7 +525,7 @@ export async function POST(request: NextRequest) {
               inbound,
               profileName,
             });
-            campaignBotHandled = Boolean(bulkButton?.flowStarted || bulkButton?.flowId);
+            campaignBotHandled = Boolean(bulkButton?.flowStarted);
             if (!extractTemplateButtonLabel(inbound) && textBody) {
               await markBulkAutoReply(senderPhone, textBody);
             }
