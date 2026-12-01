@@ -47,7 +47,9 @@ function truthyRepeat(value: unknown): boolean {
 }
 
 export function importedRepeatChecked(lead: Record<string, any> | null | undefined): boolean {
-  if (truthyRepeat(metaOf(lead).repeat_customer)) return true;
+  // The CRM checkbox wins once it has been saved, so an unticked box stays unticked.
+  const saved = metaOf(lead).repeat_customer;
+  if (saved != null && saved !== '') return truthyRepeat(saved);
   const bag = lead?.meta && typeof lead.meta === 'object' ? (lead.meta as Record<string, any>) : {};
   const imported =
     bag.import_fields && typeof bag.import_fields === 'object'

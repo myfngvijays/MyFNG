@@ -356,6 +356,7 @@ function buildFormFromLead(data: any): EditForm {
     repeat_customer: (() => {
       const flag = meta.repeat_customer;
       if (flag === true || flag === 1) return true;
+      if (flag === false) return false;
       const text = String(flag || '').trim().toLowerCase();
       if (text === 'yes' || text === 'true' || text === '1' || text === 'checked') return true;
       const imported =
@@ -1383,6 +1384,8 @@ export default function TelecallerLeadDetailScreen({
       ...prevMeta,
       last_call_status: opt.call_status,
       last_call_result: opt.id,
+      // A Repeat tick not autosaved yet must go with this status.
+      repeat_customer: Boolean(editForm.repeat_customer),
       last_call_label: statusLabel,
       last_lost_reason: opt.id === 'LOST' ? lostReason || 'Other Reasons' : null,
       last_other_reason: opt.id === 'OTHER' ? otherReason || null : null,
@@ -1396,6 +1399,11 @@ export default function TelecallerLeadDetailScreen({
     setActivityData((prev) => ({
       ...prev,
       result: opt.id,
+      // Service Done again is a new service, so it gets today's date.
+      serviceDate:
+        opt.id === 'SERVICE_DONE' && prev.result !== 'SERVICE_DONE'
+          ? new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10)
+          : prev.serviceDate,
       lostReason: opt.id === 'LOST' ? lostReason : '',
       otherReason: opt.id === 'OTHER' ? otherReason : '',
     }));

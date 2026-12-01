@@ -3,6 +3,7 @@
  * Purpose: Log telecaller call interactions + sync lead disposition/status
  */
 
+import { withServiceVisit } from '@/lib/crm/serviceVisits';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { createClient } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
@@ -144,7 +145,7 @@ export async function POST(request: NextRequest) {
           const prevHistory = Array.isArray(prevMeta.profile_history)
             ? prevMeta.profile_history
             : [];
-          patch.coupon_meta = {
+          patch.coupon_meta = withServiceVisit(prevMeta, {
             ...prevMeta,
             last_call_status: call_status,
             last_call_result: disposition.result,
@@ -156,7 +157,7 @@ export async function POST(request: NextRequest) {
               prevMeta.telecaller_remarks ||
               null,
             profile_history: [historyEntry, ...prevHistory].slice(0, 50),
-          };
+          });
           if (disposition.leadStatus) {
             const current = String(leadRow.status || '').toUpperCase();
             // Advance from early pipeline statuses; always allow Lost

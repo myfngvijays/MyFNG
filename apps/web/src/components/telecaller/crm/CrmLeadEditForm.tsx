@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useRouter, usePathname } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { formatPhoneDisplay, isForeignPhone, toLeadPhone } from '@/lib/phoneIntl';
+import { todayIstYmd } from '@/lib/crm/serviceVisits';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { mergeAdminStatusChoices } from '@/lib/telecaller/leadDisplayStatus';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
@@ -1355,6 +1356,7 @@ export default function CrmLeadEditForm({
         repeat_customer: (() => {
           const flag = leadData?.coupon_meta?.repeat_customer;
           if (flag === true || flag === 1) return true;
+          if (flag === false) return false;
           const text = String(flag || '').trim().toLowerCase();
           if (text === 'yes' || text === 'true' || text === '1' || text === 'checked') return true;
           const imported =
@@ -1497,6 +1499,13 @@ export default function CrmLeadEditForm({
   }
 
   const validateForm = (): boolean => true;
+
+  /** Service Done again is a new service, so it gets today's date. */
+  const withStatus = (prev: typeof formData, id: string) => ({
+    ...prev,
+    activity_result: id,
+    ...(id === 'SERVICE_DONE' && prev.activity_result !== 'SERVICE_DONE' ? { service_done_date: todayIstYmd() } : {}),
+  });
 
   const handleSubmit = async (e?: React.FormEvent, quiet = false): Promise<boolean> => {
     e?.preventDefault();
@@ -1939,7 +1948,7 @@ export default function CrmLeadEditForm({
                           }
                           touchLead();
                           statusSaveRequested.current = true;
-                          setFormData((prev) => ({ ...prev, activity_result: option.id }));
+                          setFormData((prev) => withStatus(prev, option.id));
                           setStatusOpen(false);
                         }}
                         className={`flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm ${
@@ -2193,7 +2202,7 @@ export default function CrmLeadEditForm({
                                   }
                                   touchLead();
                                   statusSaveRequested.current = true;
-                                  setFormData((prev) => ({ ...prev, activity_result: option.id }));
+                                  setFormData((prev) => withStatus(prev, option.id));
                                   setStatusOpen(false);
                                 }}
                                 className={`flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm ${
@@ -2263,10 +2272,7 @@ export default function CrmLeadEditForm({
                       onClick={() => {
                         touchLead();
                         statusSaveRequested.current = true;
-                        setFormData((prev) => ({
-                          ...prev,
-                          activity_result: activityId,
-                        }));
+                        setFormData((prev) => withStatus(prev, activityId));
                       }}
                       className={`${sidePanel ? 'whitespace-nowrap px-2.5' : 'flex-1 truncate px-2'} rounded-lg py-1.5 text-center text-[11px] font-bold transition ${
                         lost

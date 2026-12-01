@@ -40,6 +40,8 @@ export type RunResult = {
 };
 
 const DEDUPE_MS = 5 * 60_000;
+/** A once-per-lead template may send a repeat customer again after this long. */
+const REPEAT_VISIT_MS = 12 * 60 * 60_000;
 
 export function normalizeCrmResult(value: unknown): string {
   const v = String(value || '').trim().toUpperCase();
@@ -449,8 +451,11 @@ export async function runApiTemplatesForStatusChange(
   const since = new Date(Date.now() - DEDUPE_MS).toISOString();
   const leadMeta = lead.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
   let fired = 0;
+  // Repeat ticked, then Service Done again: a new job on the same lead, not a resend.
+  const repeatVisit = next === 'SERVICE_DONE' && importedRepeatChecked(lead);
+  const sinceRepeat = new Date(Date.now() - REPEAT_VISIT_MS).toISOString();
   for (const tpl of templates as ApiTemplate[]) {
-    if (tpl.send_once_per_lead) {
+    if (tpl.send_once_per_lead && !repeatVisit) {
       // Booking confirmed leads the old sheet code already sent carry won_sheet_at.
       if (next === 'BOOKING_CONFIRMED' && leadMeta.won_sheet_at) continue;
       const { data: ever } = await db
@@ -471,7 +476,7 @@ export async function runApiTemplatesForStatusChange(
         .eq('lead_id', leadId)
         .eq('trigger', next)
         .eq('ok', true)
-        .gte('created_at', since)
+        .gte('created_at', tpl.send_once_per_lead ? sinceRepeat : since)
         .limit(1);
       if (recent?.length) continue;
     }

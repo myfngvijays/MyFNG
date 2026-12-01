@@ -3,6 +3,7 @@
  * (e.g. call history shows Lost but lead.status stayed NEW).
  */
 
+import { withServiceVisit } from '@/lib/crm/serviceVisits';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
@@ -111,7 +112,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const patch: Record<string, unknown> = {
-      coupon_meta: nextMeta,
+      coupon_meta: withServiceVisit(meta, nextMeta),
       updated_at: new Date().toISOString(),
     };
     if (canSetStatus) patch.status = nextStatus;

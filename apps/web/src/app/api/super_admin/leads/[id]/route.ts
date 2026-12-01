@@ -1,3 +1,4 @@
+import { withServiceVisit } from '@/lib/crm/serviceVisits';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
@@ -250,7 +251,7 @@ export async function PATCH(
         return NextResponse.json({ error: built.error }, { status: 400 });
       }
       prevCrmResult = (currentLead?.coupon_meta as any)?.last_call_result ?? null;
-      update.coupon_meta = built.coupon_meta;
+      update.coupon_meta = withServiceVisit(currentLead?.coupon_meta as any, built.coupon_meta);
       const workshopStatus = adminCrmMappedWorkshopStatus(
         String(body.crm_status || ''),
         currentLead?.status ? String(currentLead.status) : null,

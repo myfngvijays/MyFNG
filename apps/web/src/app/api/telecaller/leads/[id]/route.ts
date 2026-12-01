@@ -1,3 +1,4 @@
+import { withServiceVisit } from '@/lib/crm/serviceVisits';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
@@ -135,7 +136,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           : {};
       const incoming =
         body?.coupon_meta && typeof body.coupon_meta === 'object' ? body.coupon_meta : {};
-      const nextMeta = { ...prevMeta, ...incoming };
+      const nextMeta = withServiceVisit(prevMeta, { ...prevMeta, ...incoming });
       // Optional activity line (e.g. "Booking confirmed → In Service" from the Booking Confirmed list).
       if (body?.history_entry && typeof body.history_entry === 'object') {
         const prevHistory = Array.isArray((prevMeta as any).profile_history) ? (prevMeta as any).profile_history : [];
@@ -293,12 +294,12 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       body?.city_id !== undefined ? body.city_id || null : (existingLead as any).city_id || null;
     const nextMetaBase =
       body?.coupon_meta && typeof body.coupon_meta === 'object'
-        ? {
+        ? withServiceVisit((existingLead as any).coupon_meta, {
             ...((existingLead as any).coupon_meta && typeof (existingLead as any).coupon_meta === 'object'
               ? (existingLead as any).coupon_meta
               : {}),
             ...body.coupon_meta,
-          }
+          })
         : (existingLead as any).coupon_meta && typeof (existingLead as any).coupon_meta === 'object'
           ? (existingLead as any).coupon_meta
           : {};
