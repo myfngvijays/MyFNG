@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, DeviceEventEmitter, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSwipeDismissCard } from './useSwipeDismissCard';
 
 export const CRM_NEW_LEAD_POPUP_EVENT = 'crm:newLeadPopup';
 const AUTO_DISMISS_MS = 2600;
@@ -45,6 +46,7 @@ export function NewLeadPopupCard({
 }) {
   const scale = useRef(new Animated.Value(0.92)).current;
   const fade = useRef(new Animated.Value(0)).current;
+  const { panHandlers, panX, panY, swipeOpacity } = useSwipeDismissCard(onDismiss);
 
   useEffect(() => {
     Animated.parallel([
@@ -57,7 +59,14 @@ export function NewLeadPopupCard({
 
   return (
     <Animated.View
-      style={[styles.card, { opacity: fade, transform: [{ scale }] }]}
+      {...panHandlers}
+      style={[
+        styles.card,
+        {
+          opacity: Animated.multiply(fade, swipeOpacity),
+          transform: [{ translateX: panX }, { translateY: panY }, { scale }],
+        },
+      ]}
       accessibilityRole="alert"
       accessibilityLiveRegion="polite"
     >

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
+import { webCrmPollsPaused } from '@/lib/telecaller/crmClientPoll';
 import DashboardLayout from '@/components/DashboardLayout';
 import { WebPhoneCallLink } from '@/components/telecaller/PhoneDialHandoff';
 import {
@@ -391,10 +392,10 @@ export default function TelecallerCrmHomePage() {
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      void load(false);
-    }, 40000);
+      if (!webCrmPollsPaused()) void load(false);
+    }, 40_000);
     const onVis = () => {
-      if (document.visibilityState === 'visible') void load(false);
+      if (document.visibilityState === 'visible' && !webCrmPollsPaused()) void load(false);
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {

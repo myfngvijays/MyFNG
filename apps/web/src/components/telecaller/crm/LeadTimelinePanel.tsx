@@ -11,6 +11,7 @@ import { ADMIN_CRM_STATUS_OPTIONS, resolveAdminCrmStatusId } from '@/lib/telecal
 import { looksLikeRingingText } from '@/lib/telecaller/callDisposition';
 import CallReminderForm, { type CallReminderDraft } from '@/components/telecaller/crm/CallReminderForm';
 import { istDateTimeToIso, istHm, istYmd } from '@/lib/telecaller/crmDateRange';
+import { PHONE_DIAL_EVENT } from '@/lib/telecaller/clickToCall';
 
 type ProfileHistoryItem = {
   at?: string;
@@ -183,6 +184,14 @@ export default function LeadTimelinePanel({
     void loadCalls();
     void loadTasks();
   }, [loadCalls, loadTasks, refreshKey]);
+
+  useEffect(() => {
+    const onDial = () => {
+      window.setTimeout(() => void loadTasks(), 1200);
+    };
+    window.addEventListener(PHONE_DIAL_EVENT, onDial);
+    return () => window.removeEventListener(PHONE_DIAL_EVENT, onDial);
+  }, [loadTasks]);
 
   useEffect(() => {
     if (!openTaskSignal) return;

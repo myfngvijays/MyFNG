@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { CRM_LEADS_LIST_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
+import { webCrmPollsPaused } from '@/lib/telecaller/crmClientPoll';
 import MlScoreBadge from '@/components/telecaller/crm/MlScoreBadge';
 import Link from 'next/link';
 import DashboardLayout from '@/components/DashboardLayout';
@@ -1262,7 +1263,24 @@ function TelecallerCrmLeadsContent() {
 
   const closeLead = useCallback(() => {
     const params = new URLSearchParams(searchParams?.toString() || '');
+    if (params.get('from') === 'followups') {
+      const view = String(params.get('view') || '');
+      const back = new URLSearchParams();
+      if (view && view !== 'pending') back.set('view', view);
+      if (view === 'calendar') {
+        for (const key of ['start', 'end', 'mode'] as const) {
+          const v = params.get(key);
+          if (v) back.set(key, v);
+        }
+      }
+      const q = back.toString() ? `?${back.toString()}` : '';
+      router.replace(`${base}/followups${q}`, { scroll: false });
+      return;
+    }
     params.delete('lead');
+    params.delete('from');
+    params.delete('view');
+    for (const key of ['start', 'end', 'mode'] as const) params.delete(key);
     const qs = params.toString();
     router.replace(`${base}/leads${qs ? `?${qs}` : ''}`, { scroll: false });
   }, [searchParams, router, base]);
@@ -1633,7 +1651,7 @@ function TelecallerCrmLeadsContent() {
   useEffect(() => {
     if (viewMode === 'chart') return;
     const id = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || webCrmPollsPaused()) return;
       void load({ silent: true });
     }, CRM_LEADS_LIST_POLL_MS);
     return () => window.clearInterval(id);

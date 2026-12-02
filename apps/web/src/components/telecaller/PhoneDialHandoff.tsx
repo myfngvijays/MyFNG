@@ -68,7 +68,7 @@ export default function PhoneDialHandoffBanner() {
 
   useEffect(() => {
     if (!wait) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 200);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [wait]);
 

@@ -94,18 +94,46 @@ export async function logLeadTagChangeActivity(
   });
 }
 
+export function publicCrmApiUrl(path: string): string {
+  const base = String(
+    process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://www.myfng.in',
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const p = String(path || '').trim();
+  if (!p) return base;
+  return p.startsWith('http') ? p : `${base}${p.startsWith('/') ? p : `/${p}`}`;
+}
+
 export async function logLeadApiRequestActivity(
   leadId: string,
-  input: { label: string; httpStatus: number; ok: boolean; detail?: string | null },
+  input: {
+    label?: string;
+    url?: string | null;
+    httpStatus: number;
+    ok: boolean;
+    detail?: string | null;
+    by_id?: string | null;
+    by_name?: string | null;
+  },
 ): Promise<void> {
   const name = String(input.label || 'API Request').trim();
   const code = Number(input.httpStatus) || 0;
-  const summary = [`${name} ${code}`, input.detail].filter(Boolean).join(' · ').slice(0, 500);
+  const url = String(input.url || '').trim();
+  const statusLine = `Response Status: ${code}${input.ok ? '' : ' (failed)'}`;
+  const summary = url
+    ? [`API Request Sent at ${url}`, statusLine, input.detail ? String(input.detail).trim() : '']
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 2000)
+    : [`${name} ${code}`, input.detail].filter(Boolean).join(' · ').slice(0, 500);
   await persistLeadProfileEvent(leadId, {
     event: 'API_REQUEST',
     summary,
     status: input.ok ? 'OK' : 'FAILED',
-    remark: input.detail || null,
+    remark: url ? statusLine : input.detail || null,
+    by_id: input.by_id || null,
+    by_name: input.by_name || null,
   });
 }
 

@@ -3,6 +3,8 @@
  * Server proxy: POST /api/telecaller/click-to-call
  */
 
+import { pauseWebCrmPolls } from '@/lib/telecaller/crmClientPoll';
+
 export function normalizeClickToCallPhone(raw: unknown): string | null {
   const d = String(raw || '').replace(/\D/g, '');
   if (!d) return null;
@@ -28,6 +30,7 @@ export const PHONE_DIAL_MS = 45_000;
 
 export function announcePhoneDial(detail: { callLogId?: string; phone: string }) {
   if (typeof window === 'undefined') return;
+  pauseWebCrmPolls(90_000);
   window.dispatchEvent(
     new CustomEvent(PHONE_DIAL_EVENT, {
       detail: { ...detail, startedAt: Date.now() },

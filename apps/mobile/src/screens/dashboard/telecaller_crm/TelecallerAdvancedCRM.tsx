@@ -28,6 +28,7 @@ import { useNotifications } from '../../../context/NotificationContext';
 import { useAuth } from '../../../context/AuthContext';
 import { setAndroidShellBackHandler } from '../../../lib/androidShellBack';
 import TelecallerWhatsAppInbox from '../../../components/telecaller/TelecallerWhatsAppInbox';
+import { useSwipeDismissCard } from '../../../components/telecaller/useSwipeDismissCard';
 import TelecallerLeadDetailScreen from '../telecaller/TelecallerLeadDetailScreen';
 import {
   CRM_OPEN_LEAD_EVENT,
@@ -47,6 +48,7 @@ import CallRecordingCard from '../../../components/telecaller/CallRecordingCard'
 import CrmSavedFiltersDrawerSection from '../../../components/telecaller/CrmSavedFiltersDrawerSection';
 import CrmTransferredLeadsTab from './CrmTransferredLeadsTab';
 import { isRecordingFolderPickerBusy } from '../../../lib/callRecordingSync';
+import { crmPollsPaused } from '../../../lib/crmPollPause';
 import CallRecordingsList from '../../../components/telecaller/CallRecordingsList';
 import { COLORS } from '../../../constants/theme';
 import { isPartnerPreview, exitPartnerPreview } from '../../../lib/partnerPreview';
@@ -607,14 +609,25 @@ function FollowUpFloatCard({
 }) {
   const slide = useRef(new Animated.Value(28)).current;
   const fade = useRef(new Animated.Value(0)).current;
+  const { panHandlers, panX, panY, swipeOpacity } = useSwipeDismissCard(onClose);
   useEffect(() => {
     Animated.parallel([
       Animated.timing(fade, { toValue: 1, duration: 420, useNativeDriver: true }),
       Animated.spring(slide, { toValue: 0, useNativeDriver: true, friction: 8, tension: 80 }),
     ]).start();
   }, [fade, slide]);
+  const travelX = Animated.add(slide, panX);
   return (
-    <Animated.View style={[styles.floatCard, { opacity: fade, transform: [{ translateX: slide }] }]}>
+    <Animated.View
+      {...panHandlers}
+      style={[
+        styles.floatCard,
+        {
+          opacity: Animated.multiply(fade, swipeOpacity),
+          transform: [{ translateX: travelX }, { translateY: panY }],
+        },
+      ]}
+    >
       <View style={styles.floatAccent} />
       <View style={styles.floatIcon}>
         <Ionicons name="time-outline" size={16} color="#8A6A2F" />
@@ -759,7 +772,7 @@ export default function TelecallerAdvancedCRM() {
         const drop = new Set(fresh.map((note) => note.key));
         setTimeout(() => {
           setFloatNotes((prev) => prev.filter((row) => !drop.has(row.key)));
-        }, 30_000);
+        }, 10_000);
       }
       setReminderBadge(Math.min(upcoming, 99));
     } catch {
@@ -859,7 +872,7 @@ export default function TelecallerAdvancedCRM() {
     void pollFreshLeadPopups();
     const t = setInterval(() => void pollFreshLeadPopups(), 20_000);
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void pollFreshLeadPopups();
+      if (state === 'active' && !crmPollsPaused()) void pollFreshLeadPopups();
     });
     return () => {
       clearInterval(t);

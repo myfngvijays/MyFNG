@@ -2,16 +2,22 @@ import { useEffect } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiFetch } from '../../lib/api';
+import { getAppVariant } from '../../config/appVariant';
+import { crmPollsPaused, noteCrmReturnedFromPhoneApp } from '../../lib/crmPollPause';
 import {
   canReturnAfterCall,
-  ensureCallPermissions,
+  ensureReturnAfterCallPermissions,
   openReturnAfterCallSettings,
 } from '../../lib/phone';
-import { ensureCrmLeadAfterPhoneCall, handleSimDialPush } from '../../lib/simDial';
+import {
+  ensureCrmLeadAfterPhoneCall,
+  flushPartnerDialPadWhenActive,
+  handleSimDialPush,
+} from '../../lib/simDial';
 
 /**
  * While the CRM app is open, pick up a Call pressed on the website and open
- * that lead (Partner app stops there; it never dials by itself). Push is a
+ * that lead and dial pad (Partner: tap green call in the phone app). Push is a
  * backup; this poll is what makes an already-open app react immediately.
  */
 const RETURN_PROMPT_KEY = 'myfng.telecaller.returnAfterCallPromptAt';
@@ -21,9 +27,14 @@ const RETURN_PROMPT_EVERY_MS = 3 * 24 * 60 * 60 * 1000;
  * Android, once: allow auto call, then "Display over other apps" so MyFNG
  * comes back to the lead when a call is cut (like TeleCRM).
  */
+const PARTNER_PHONE_DIAL_POLL_MS = 4500;
+const DEFAULT_PHONE_DIAL_POLL_MS = 2000;
+
 async function setUpAndroidCalling() {
   if (Platform.OS !== 'android') return;
-  await ensureCallPermissions();
+  if (getAppVariant() === 'partner') {
+    await ensureReturnAfterCallPermissions();
+  }
   if (await canReturnAfterCall()) return;
   const last = Number((await AsyncStorage.getItem(RETURN_PROMPT_KEY)) || 0);
   if (Date.now() - last < RETURN_PROMPT_EVERY_MS) return;
@@ -46,8 +57,11 @@ export default function PhoneDialWatcher() {
   useEffect(() => {
     let stopped = false;
 
+    const pollMs =
+      getAppVariant() === 'partner' ? PARTNER_PHONE_DIAL_POLL_MS : DEFAULT_PHONE_DIAL_POLL_MS;
+
     const tick = async () => {
-      if (stopped || AppState.currentState !== 'active') return;
+      if (stopped || AppState.currentState !== 'active' || crmPollsPaused()) return;
       try {
         const json = await apiFetch<{
           pending?: { id?: string; lead_id?: string; phone?: string } | null;
@@ -66,11 +80,13 @@ export default function PhoneDialWatcher() {
     };
 
     void tick();
-    const timer = setInterval(() => void tick(), 1500);
+    const timer = setInterval(() => void tick(), pollMs);
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        noteCrmReturnedFromPhoneApp();
+        flushPartnerDialPadWhenActive();
         ensureCrmLeadAfterPhoneCall();
-        void tick();
+        setTimeout(() => void tick(), 1200);
       }
     });
     return () => {

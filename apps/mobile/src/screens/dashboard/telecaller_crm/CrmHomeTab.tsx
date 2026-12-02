@@ -13,6 +13,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { isPartnerPreview } from '../../../lib/partnerPreview';
 import { apiFetch } from '../../../lib/api';
+import { crmPollsPaused } from '../../../lib/crmPollPause';
 import { shouldKeepPreviousDashboard } from '../../../lib/crmDashboardGuard';
 import { useAuth } from '../../../context/AuthContext';
 import CarLoading from '../../../components/CarLoading';
@@ -402,10 +403,10 @@ export default function CrmHomeTab({
     if (!isActive) return;
     void load(true);
     const id = setInterval(() => {
-      void load(false);
+      if (!crmPollsPaused()) void load(false);
     }, 40000);
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void load(false);
+      if (state === 'active' && !crmPollsPaused()) void load(false);
     });
     return () => {
       clearInterval(id);

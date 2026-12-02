@@ -76,6 +76,7 @@ async function postTelecrmPayload(
   if (leadId) {
     void logLeadApiRequestActivity(leadId, {
       label,
+      url: EXTERNAL_AUTOUPDATE_URL,
       httpStatus: res.status,
       ok: res.ok,
       detail: responseBody ? responseBody.slice(0, 240) : null,

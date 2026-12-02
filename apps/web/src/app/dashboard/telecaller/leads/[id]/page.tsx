@@ -1915,6 +1915,37 @@ export function LeadDetailContent({
   );
 }
 
+/** Legacy `/leads/[id]` URLs → drawer UI on `/leads?lead=…` (same as Leads list). */
+function LeadDetailLegacyRedirect() {
+  const params = useParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const { base, layoutRole } = getCrmDashboardBase(pathname);
+
+  useEffect(() => {
+    const id = String(params?.id || '').trim();
+    if (!id) {
+      router.replace(`${base}/leads`);
+      return;
+    }
+    const next = new URLSearchParams(searchParams?.toString() || '');
+    next.set('lead', id);
+    router.replace(`${base}/leads?${next.toString()}`, { scroll: false });
+  }, [base, params?.id, router, searchParams]);
+
+  return (
+    <DashboardLayout role={layoutRole}>
+      <div className="flex min-h-[40vh] items-center justify-center">
+        <div className="text-center">
+          <div className="mx-auto h-10 w-10 animate-spin rounded-full border-b-2 border-brand-primary" />
+          <p className="mt-3 text-sm text-gray-600">Opening lead…</p>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
 export default function LeadDetailPage() {
   return (
     <Suspense
@@ -1929,7 +1960,7 @@ export default function LeadDetailPage() {
         </DashboardLayout>
       }
     >
-      <LeadDetailContent />
+      <LeadDetailLegacyRedirect />
     </Suspense>
   );
 }

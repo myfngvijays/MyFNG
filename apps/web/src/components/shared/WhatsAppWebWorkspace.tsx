@@ -8,6 +8,7 @@ import CrmLeadEditForm from '@/components/telecaller/crm/CrmLeadEditForm';
 import { isWhatsAppSessionWindowClosed } from '@/lib/whatsapp/sessionWindow';
 import { formatPhoneDisplay } from '@/lib/phoneIntl';
 import { CRM_WHATSAPP_INBOX_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
+import { webCrmPollsPaused } from '@/lib/telecaller/crmClientPoll';
 
 type ChatRow = {
   phone: string;
@@ -449,7 +450,7 @@ export default function WhatsAppWebWorkspace({
     if (!isOpen) return;
     let cancelled = false;
     const silentRefresh = async () => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || webCrmPollsPaused()) return;
       try {
         const chats = await fetchChats(debouncedSearch);
         if (!cancelled) {

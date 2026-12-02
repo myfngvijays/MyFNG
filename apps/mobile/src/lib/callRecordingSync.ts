@@ -2,6 +2,7 @@ import { AppState, Platform, PermissionsAndroid } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import { apiFetch } from './api';
+import { crmPollsPaused } from './crmPollPause';
 import {
   nativeCallRecordingSafAvailable,
   nativeCheckFsPath,
@@ -619,6 +620,7 @@ async function maybeRunMorningCatchUp() {
 
 /** Every 30 min during 9am–7pm IST while the app is running (7pm–9am = no auto sync). */
 async function maybeRunScheduledAutoSync(allowSoonAfterForeground = false) {
+  if (crmPollsPaused()) return;
   if (Platform.OS !== 'android' || !isOfficialRecordingSyncHours()) return;
   const folder = await readFolder();
   if (!folder?.uri) return;
@@ -956,7 +958,7 @@ export function startPhoneRecordingAutoSync() {
       void maybeRunScheduledAutoSync(false);
     }, 60_000);
     appStateSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
+      if (state === 'active' && !crmPollsPaused()) {
         void maybeRunMorningCatchUp();
         void maybeRunScheduledAutoSync(true);
       }

@@ -1,9 +1,6 @@
 import { getAppVariant } from '../config/appVariant';
 
-/**
- * Partner CRM uses the phone SIM — outbound calls only when the agent taps Call.
- * A website Call (SIM_DIAL push / poll) only opens the lead; it never dials.
- */
+/** Partner app: web/app open the lead + dial pad; the agent places the call from the phone app. */
 export function isPartnerManualCallOnly(): boolean {
   return getAppVariant() === 'partner';
 }

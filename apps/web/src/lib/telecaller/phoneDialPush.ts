@@ -3,6 +3,11 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { sendFcmPush } from '@/lib/push/fcmPush';
 import { apnsTopicForStaffDevice } from '@/lib/push/partnerDevice';
 import { loadPushFirebaseConfig } from '@/lib/push/firebaseConfigStore';
+import {
+  logLeadApiRequestActivity,
+  publicCrmApiUrl,
+  resolveTelecallerDisplayName,
+} from '@/lib/telecaller/leadActivityAudit';
 
 /** Same 45s window as /api/telecaller/phone-dial. */
 const PUSH_TTL_MS = 45_000;
@@ -173,11 +178,28 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
     };
   }
 
+  if (leadId) {
+    const agentName = await resolveTelecallerDisplayName(supabaseAdmin, input.telecallerId);
+    const ok = pushed || Boolean(callLogId);
+    void logLeadApiRequestActivity(leadId, {
+      url: publicCrmApiUrl('/api/telecaller/click-to-call'),
+      httpStatus: ok ? 200 : token ? 502 : 409,
+      ok,
+      detail: input.alreadyDialed
+        ? 'Call placed from Partner app (SIM dial)'
+        : pushed
+          ? `Sent to Partner app · ${to}`
+          : 'Waiting for Partner app',
+      by_id: input.telecallerId,
+      by_name: agentName || null,
+    }).catch(() => undefined);
+  }
+
   return {
     ok: true,
     callLogId,
     message: reusedActive
-      ? 'Sent to your phone again. Open the MyFNG app if you do not see the lead.'
-      : 'The lead is opening in the MyFNG app on your phone. Tap Call there.',
+      ? 'Sent to your phone again — lead and dial pad on the MyFNG app.'
+      : 'Opening the lead on your phone with the number on the dial pad. Tap the green call button there.',
   };
 }

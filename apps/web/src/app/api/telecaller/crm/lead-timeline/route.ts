@@ -616,18 +616,23 @@ export async function GET(request: NextRequest) {
       }
       const isMerge = event === 'PHONE_DUPLICATE_MERGED';
       if (event === 'LEADTAG' || event === 'API_REQUEST' || event === 'LEAD_ASSIGNED') {
+        const summary = String(h.summary || '');
+        const summaryLines = summary
+          .split('\n')
+          .map((line: string) => line.trim())
+          .filter(Boolean);
+        const apiTitle =
+          event === 'API_REQUEST' && summaryLines[0]
+            ? summaryLines[0]
+            : String(h.summary || event).slice(0, 240);
         items.push({
           id: `hist-${leadId}-${i}`,
           kind: event === 'API_REQUEST' ? 'system' : event === 'LEADTAG' ? 'update' : 'system',
           at,
-          title: String(h.summary || event).slice(0, 240),
+          title: apiTitle.slice(0, 240),
           body:
-            String(h.summary || '').includes('\n')
-              ? String(h.summary || '')
-                  .split('\n')
-                  .slice(1)
-                  .join('\n')
-                  .trim() || null
+            summary.includes('\n')
+              ? summaryLines.slice(1).join('\n').trim() || null
               : h.remark
                 ? String(h.remark)
                 : null,

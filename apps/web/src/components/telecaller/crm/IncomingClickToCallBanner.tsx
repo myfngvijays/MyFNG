@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { CheckCircle2, ExternalLink, Minus, UserRound, X, XCircle } from 'lucide-react';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
+import { CRM_DIAL_SESSION_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
+import { webCrmPollsPaused } from '@/lib/telecaller/crmClientPoll';
 import { LeadBrainStrip } from '@/components/telecaller/crm/LeadBrainCard';
 
 type DialLead = {
@@ -66,6 +68,7 @@ export default function IncomingClickToCallBanner() {
   }, []);
 
   const poll = useCallback(async () => {
+    if (webCrmPollsPaused()) return;
     try {
       const res = await fetch('/api/telecaller/crm/dial-session?active=1', {
         cache: 'no-store',
@@ -98,9 +101,9 @@ export default function IncomingClickToCallBanner() {
 
   useEffect(() => {
     void poll();
-    const id = setInterval(poll, 1500);
+    const id = setInterval(poll, CRM_DIAL_SESSION_POLL_MS);
     const onVis = () => {
-      if (document.visibilityState === 'visible') void poll();
+      if (document.visibilityState === 'visible' && !webCrmPollsPaused()) void poll();
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {

@@ -182,13 +182,13 @@ export default function FollowUpsPage() {
   }, [filter, customStart, customEnd, pickMode]);
 
   const leadHref = (leadId: string) => {
-    const params = new URLSearchParams({ from: 'followups', view: filter });
+    const params = new URLSearchParams({ lead: leadId, from: 'followups', view: filter });
     if (filter === 'calendar') {
       params.set('start', customStart);
       params.set('end', customEnd);
       params.set('mode', pickMode);
     }
-    return `${base}/leads/${leadId}?${params.toString()}`;
+    return `${base}/leads?${params.toString()}`;
   };
 
   useEffect(() => {

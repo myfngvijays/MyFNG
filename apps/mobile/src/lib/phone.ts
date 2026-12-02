@@ -1,4 +1,6 @@
 import { Linking, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import { getAppVariant } from '../config/appVariant';
+import { pauseCrmPollsForMs } from './crmPollPause';
 
 function dialableNumber(phone: string): string {
   const digits = String(phone || '').replace(/\D/g, '');
@@ -21,6 +23,19 @@ function directCallNative(): DirectCallNative | null {
   if (Platform.OS !== 'android') return null;
   const native = NativeModules.MyFNGDirectCall as DirectCallNative | undefined;
   return native?.call ? native : null;
+}
+
+/** Android: see when the call hangs up so MyFNG can return to the lead (no auto-dial). */
+export async function ensureReturnAfterCallPermissions(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !directCallNative()) return true;
+  const { READ_PHONE_STATE } = PermissionsAndroid.PERMISSIONS;
+  try {
+    if (await PermissionsAndroid.check(READ_PHONE_STATE)) return true;
+    const res = await PermissionsAndroid.request(READ_PHONE_STATE);
+    return res === PermissionsAndroid.RESULTS.GRANTED;
+  } catch {
+    return false;
+  }
 }
 
 /** Android: "Make and manage phone calls" (auto call + see when the call hangs up). */
@@ -69,6 +84,28 @@ export function openReturnAfterCallSettings(): void {
  * comes back to the lead when the call is cut. Falls back to the normal dialer
  * if the permission is denied, and on iOS (Apple never allows auto call).
  */
+/**
+ * Partner / manual path: dial pad with the number filled in — agent taps the
+ * phone app's green call button. When the call ends, MyFNG comes back to the lead.
+ */
+export async function openTelecallerDialPad(phone: string): Promise<void> {
+  pauseCrmPollsForMs(5 * 60 * 1000);
+  if (Platform.OS === 'android') {
+    await ensureReturnAfterCallPermissions();
+    directCallNative()?.watchCallEnd();
+  }
+  await openPhoneCall(phone);
+}
+
+/** Partner uses the dial pad; unified app may auto-dial on Android. */
+export async function telecallerOutboundCall(phone: string): Promise<void> {
+  if (getAppVariant() === 'partner') {
+    await openTelecallerDialPad(phone);
+    return;
+  }
+  await placePhoneCall(phone);
+}
+
 export async function placePhoneCall(phone: string): Promise<void> {
   const dialable = dialableNumber(phone);
   if (!dialable) return;

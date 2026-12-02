@@ -87,6 +87,7 @@ export default function CompactCrmActivityRow({
   const isTransfer = Boolean(row.meta?.transfer) || /lead transferred|lead escalated/i.test(row.title);
   const headline = activityHeadline(row.title, row.body);
   const fieldText = isFieldTextActivity(row);
+  const isApiRequest = String(row.meta?.event || '').toUpperCase() === 'API_REQUEST';
 
   const waInbound = kind === 'whatsapp' ? whatsappDirectionInbound(row.title, row.meta) : false;
   const isTagEvent = /lead\s*tag|leadtag/i.test(`${row.title}\n${row.body || ''}`);
@@ -150,6 +151,18 @@ export default function CompactCrmActivityRow({
         )}
         <p className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-900">
           {isPricingShare || isPricingView ? row.title : compactWhatsappPreview(row.body, row.title)}
+        </p>
+      </div>
+    );
+  } else if (isApiRequest) {
+    const line = row.title.split('\n')[0] || row.title;
+    main = (
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+        <span className="shrink-0 rounded bg-slate-200 px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-slate-700">
+          API
+        </span>
+        <p className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-900" title={line}>
+          {line}
         </p>
       </div>
     );

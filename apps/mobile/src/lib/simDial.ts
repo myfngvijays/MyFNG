@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
-import { bringAppToFront, placePhoneCall } from './phone';
+import { bringAppToFront, openTelecallerDialPad, placePhoneCall } from './phone';
 import { requestOpenCrmLead } from '../components/telecaller/IncomingCallLeadOverlay';
+import { noteCrmReturnedFromPhoneApp, pauseCrmPollsForMs } from './crmPollPause';
 import { isPartnerManualCallOnly } from './telecallerDialMode';
 
 const HANDLED_DIALS_KEY = 'myfng.telecaller.handledPhoneDials';
@@ -20,8 +21,32 @@ let lastDialedPhone = '';
 let lastDialedPhoneAt = 0;
 let lastPushPhone = '';
 let lastPushAt = 0;
+/** Web Call while Partner app was in background — open dial pad once the app is active. */
+let pendingPartnerDialPad = '';
 /** Same push + poll can arrive together — block concurrent handleSimDialPush for one dial. */
 const dialInFlight = new Set<string>();
+
+export function rememberCrmLeadForCallReturn(leadId: string): void {
+  const id = String(leadId || '').trim();
+  if (!id) return;
+  lastOpenedLeadId = id;
+  lastDialAt = Date.now();
+  pauseCrmPollsForMs(5 * 60 * 1000);
+}
+
+export function flushPartnerDialPadWhenActive(): void {
+  const phone = pendingPartnerDialPad;
+  if (!phone || AppState.currentState !== 'active') return;
+  pendingPartnerDialPad = '';
+  void openPartnerDialPadAfterLead(phone);
+}
+
+async function openPartnerDialPadAfterLead(phone: string): Promise<void> {
+  if (phone.length < 8) return;
+  lastDialAt = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await openTelecallerDialPad(phone);
+}
 
 export function phoneFromDialPush(data?: Record<string, unknown> | null): string {
   return String(data?.phone || data?.to || '').replace(/\D/g, '').slice(-10);
@@ -89,8 +114,8 @@ function showDialLead(leadId: string) {
 }
 
 /**
- * Partner app: a web Call shows that lead at once. It never places the call —
- * the telecaller taps Call. The ack goes out only once the app is on screen.
+ * Partner: web Call opens the lead, then the phone dial pad with the number
+ * (agent taps the system call button). After hang-up, MyFNG returns to the lead.
  */
 async function openPartnerDialLead(
   data: Record<string, unknown> | null | undefined,
@@ -98,33 +123,33 @@ async function openPartnerDialLead(
 ): Promise<void> {
   const leadId = String(data?.lead_id || '').trim();
   const callLogId = String(data?.call_log_id || '').trim();
+  const phone = phoneFromDialPush(data);
 
   if (inBackground) {
-    // Come forward with the lead ready. PhoneDialWatcher acks when the app is active.
     showDialLead(leadId);
+    if (phone.length >= 8) pendingPartnerDialPad = phone;
     lastDialAt = Date.now();
     await bringAppToFront();
     return;
   }
 
-  const key = callLogId || `${phoneFromDialPush(data)}:${leadId}`;
+  const key = callLogId || `${phone}:${leadId}`;
   if (dialInFlight.has(key)) return;
   dialInFlight.add(key);
   try {
     const prior = await wasDialHandled(callLogId);
     if (prior) {
-      // Poll again = the ack did not reach the server. Do not reopen a lead they closed.
       const repeat = Date.now() - Number(prior.at || 0) < REPEAT_REOPEN_MS;
       if (repeat && !data?.verified_pending) showDialLead(leadId);
       if (callLogId) void ackDial(callLogId);
       return;
     }
     showDialLead(leadId);
-    lastDialAt = Date.now();
     if (callLogId) {
       await markDialHandled(callLogId, leadId);
       void ackDial(callLogId);
     }
+    await openPartnerDialPadAfterLead(phone);
   } finally {
     dialInFlight.delete(key);
   }
@@ -140,8 +165,12 @@ export async function handleSimDialPush(
   opts?: { background?: boolean },
 ): Promise<void> {
   const phone = phoneFromDialPush(data);
+  const leadIdProbe = String(data?.lead_id || '').trim();
+  if (isPartnerManualCallOnly()) {
+    if (phone.length < 8 && !leadIdProbe) return;
+    return openPartnerDialLead(data, Boolean(opts?.background));
+  }
   if (phone.length < 8) return;
-  if (isPartnerManualCallOnly()) return openPartnerDialLead(data, Boolean(opts?.background));
   const leadId = String(data?.lead_id || '').trim();
   const callLogId = String(data?.call_log_id || '').trim();
   const key = callLogId || `${phone}:${leadId}`;
@@ -234,8 +263,8 @@ export async function handleSimDialPush(
 /** After returning from the phone app, reopen the same CRM lead without redialing. */
 export function ensureCrmLeadAfterPhoneCall(): void {
   if (AppState.currentState !== 'active') return;
+  noteCrmReturnedFromPhoneApp();
   const id = String(lastOpenedLeadId || '').trim();
-  // Ignore the app flickering while the call screen opens; then reopen once only.
   if (!id || Date.now() - lastDialAt < 3000) return;
   lastOpenedLeadId = '';
   requestOpenCrmLead(id);

@@ -12,6 +12,8 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiFetch } from '../../lib/api';
+import { getAppVariant } from '../../config/appVariant';
+import { crmPollsPaused } from '../../lib/crmPollPause';
 import { LeadBrainStrip } from './LeadBrainCard';
 
 const STICKY_LEAD_KEY = 'myfng.telecaller.stickyCrmLead';
@@ -154,6 +156,7 @@ export default function IncomingCallLeadOverlay({
   }, []);
 
   const poll = useCallback(async () => {
+    if (getAppVariant() === 'partner' || crmPollsPaused()) return;
     try {
       const json = await apiFetch<any>('/api/telecaller/crm/dial-session?active=1');
       const next = (json?.session || null) as {
@@ -181,10 +184,11 @@ export default function IncomingCallLeadOverlay({
   }, [applyCard]);
 
   useEffect(() => {
+    if (getAppVariant() === 'partner') return;
     void poll();
-    const id = setInterval(poll, 1500);
+    const id = setInterval(poll, 5000);
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void poll();
+      if (state === 'active' && !crmPollsPaused()) void poll();
     });
     return () => {
       clearInterval(id);

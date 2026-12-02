@@ -224,5 +224,7 @@ export function activityHeadline(title: string, body?: string | null): string {
 
   if (/^status\s*:/i.test(t)) return clipFeedText(t.replace(/^status\s*:\s*/i, 'Status · '), 58);
 
+  if (/^api request sent at/i.test(t)) return clipFeedText(t, 72);
+
   return t;
 }

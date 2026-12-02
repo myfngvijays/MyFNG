@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Clock, X } from 'lucide-react';
+import SwipeDismissCard from '@/components/telecaller/SwipeDismissCard';
 import { createClient } from '@/lib/supabase/client';
 import { istDayBounds, istYmd } from '@/lib/telecaller/crmDateRange';
 import { crmLeadClosedForFollowUp } from '@/lib/telecaller/crmFollowUpClose';
@@ -11,7 +12,7 @@ import { crmLeadClosedForFollowUp } from '@/lib/telecaller/crmFollowUpClose';
 const MIN_30 = 30 * 60 * 1000;
 const MIN_15 = 15 * 60 * 1000;
 const MIN_5 = 5 * 60 * 1000;
-const CARD_MS = 30_000;
+const CARD_MS = 10_000;
 
 function playReminderChime() {
   try {
@@ -263,10 +264,11 @@ export default function ReminderHeaderIcon() {
       {cards.length > 0 ? (
         <div className="fixed top-[4.5rem] right-32 z-[90] flex max-h-[70vh] w-[min(22rem,calc(100vw-10rem))] flex-col gap-2 overflow-y-auto">
           {cards.map((card, index) => (
-            <div
+            <SwipeDismissCard
               key={card.key}
               className="fu-reminder-card relative overflow-hidden rounded-2xl border border-[#eadfc4] bg-[#fffdf8]"
               style={{ animationDelay: `${index * 70}ms` }}
+              onDismiss={() => setCards((prev) => prev.filter((row) => row.key !== card.key))}
             >
               <span className="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-[#e7c56a] to-[#b8893a]" />
               <div className="flex items-start gap-3 py-3 pl-4 pr-3">
@@ -291,7 +293,7 @@ export default function ReminderHeaderIcon() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-            </div>
+            </SwipeDismissCard>
           ))}
         </div>
       ) : null}
