@@ -8,6 +8,54 @@ import { referredByFromSearchHit, referredByLabel } from '@/lib/telecaller/crmLe
 
 type Hit = CrmReferrerSearchHit;
 
+export function CrmTheyReferredTable({
+  referredTo,
+  leadHref,
+  className = '',
+}: {
+  referredTo: Hit[];
+  leadHref: (id: string) => string;
+  className?: string;
+}) {
+  if (!referredTo.length) return null;
+  return (
+    <div className={`${className} w-full max-w-[17rem] shrink-0 sm:max-w-[19rem]`}>
+      <div className="overflow-hidden rounded-lg border border-[#023D95]/25 bg-[#E8F2FF] shadow-sm">
+        <div className="flex items-center justify-between bg-[#C5DCFF] px-2 py-1">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-[#023D95]">They referred</span>
+          <span className="min-w-[1.25rem] rounded-full bg-[#023D95]/15 px-1.5 text-center text-[9px] font-bold tabular-nums text-[#023D95]">
+            {referredTo.length}
+          </span>
+        </div>
+        <ul className="max-h-20 overflow-y-auto overscroll-contain bg-[#F3F8FF]">
+          {referredTo.map((row) => (
+            <li
+              key={row.id}
+              className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1.5 border-t border-[#023D95]/10 px-2 py-1 first:border-t-0"
+            >
+              <span
+                className="truncate text-[11px] font-semibold leading-tight text-slate-800"
+                title={row.customer_name || ''}
+              >
+                {row.customer_name || '—'}
+              </span>
+              <span className="truncate text-[10px] tabular-nums text-slate-600" title={row.customer_phone || ''}>
+                {row.customer_phone || '—'}
+              </span>
+              <Link
+                href={leadHref(row.id)}
+                className="text-[10px] font-bold leading-none text-[#023D95] hover:underline"
+              >
+                {row.lead_number || 'Open'}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 export default function CrmReferredByField({
   leadId,
   value,
@@ -17,6 +65,7 @@ export default function CrmReferredByField({
   className,
   hideLabel = false,
   dense = false,
+  hideReferredTo = false,
 }: {
   leadId: string;
   value: CrmReferredBy | null;
@@ -27,6 +76,8 @@ export default function CrmReferredByField({
   /** Parent already shows FieldLabel — avoid duplicate "Referred by". */
   hideLabel?: boolean;
   dense?: boolean;
+  /** When true, parent renders "They referred" (e.g. beside service date). */
+  hideReferredTo?: boolean;
 }) {
   const inputCls = dense
     ? 'w-full min-w-0 rounded-lg border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-sm text-slate-800 shadow-sm outline-none focus:border-[#023D95] focus:ring-2 focus:ring-[#023D95]/20'
@@ -146,42 +197,7 @@ export default function CrmReferredByField({
         )}
       </div>
 
-      {referredTo.length > 0 ? (
-        <div>
-          <p className="mb-1.5 text-xs font-bold uppercase tracking-wide text-slate-600">
-            They referred
-          </p>
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-slate-50 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  <th className="px-3 py-2">Name</th>
-                  <th className="px-3 py-2">Number</th>
-                  <th className="px-3 py-2">Lead</th>
-                </tr>
-              </thead>
-              <tbody>
-                {referredTo.map((row) => (
-                  <tr key={row.id} className="border-t border-slate-100">
-                    <td className="px-3 py-2 font-semibold text-slate-800">
-                      {row.customer_name || '—'}
-                    </td>
-                    <td className="px-3 py-2 text-slate-600">{row.customer_phone || '—'}</td>
-                    <td className="px-3 py-2">
-                      <Link
-                        href={leadHref(row.id)}
-                        className="font-bold text-[#023D95] hover:underline"
-                      >
-                        {row.lead_number || 'Open'}
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : null}
+      {hideReferredTo ? null : <CrmTheyReferredTable referredTo={referredTo} leadHref={leadHref} />}
     </div>
   );
 }

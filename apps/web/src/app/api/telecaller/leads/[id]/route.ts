@@ -1,4 +1,5 @@
 import { withServiceVisit } from '@/lib/crm/serviceVisits';
+import { repeatServiceDoneGateMessageAsync } from '@/lib/crm/repeatServiceDoneGate';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
@@ -136,7 +137,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           : {};
       const incoming =
         body?.coupon_meta && typeof body.coupon_meta === 'object' ? body.coupon_meta : {};
-      const nextMeta = withServiceVisit(prevMeta, { ...prevMeta, ...incoming });
+      const nextMetaDraft = { ...prevMeta, ...incoming };
+      const gateMsg = await repeatServiceDoneGateMessageAsync(db, existingLead as any, prevMeta, nextMetaDraft);
+      if (gateMsg) return NextResponse.json({ error: gateMsg }, { status: 400 });
+      const nextMeta = withServiceVisit(prevMeta, nextMetaDraft);
       // Optional activity line (e.g. "Booking confirmed → In Service" from the Booking Confirmed list).
       if (body?.history_entry && typeof body.history_entry === 'object') {
         const prevHistory = Array.isArray((prevMeta as any).profile_history) ? (prevMeta as any).profile_history : [];
@@ -617,6 +621,18 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         profile_history: [historyEntry, ...prevHistory].slice(0, 50),
       };
     }
+
+    const gateMeta =
+      update.coupon_meta && typeof update.coupon_meta === 'object'
+        ? (update.coupon_meta as Record<string, any>)
+        : (nextMeta as Record<string, any>);
+    const fullSaveGate = await repeatServiceDoneGateMessageAsync(
+      db,
+      existingLead as any,
+      prevMeta as Record<string, any>,
+      gateMeta,
+    );
+    if (fullSaveGate) return NextResponse.json({ error: fullSaveGate }, { status: 400 });
 
     // Prefer admin update; fall back to user client if admin fails
     let updated: any = null;

@@ -70,6 +70,12 @@ export const TEMPLATE_VARIABLES: Array<{ name: string; hint: string }> = [
   { name: 'ASSIGNEE_EMAIL', hint: 'Telecaller email' },
   { name: 'Assignee Name', hint: 'Telecaller name' },
   { name: 'Repeat Customer', hint: 'Yes / No' },
+  { name: 'Service Done YMD', hint: 'YYYY-MM-DD from CRM' },
+  { name: 'Bill Tracking', hint: 'Awaiting (won list bill column)' },
+  { name: 'Bill Upload', hint: 'No until workshop uploads' },
+  { name: 'Pending Bills Link', hint: 'Empty on new visit' },
+  { name: 'Visit Key', hint: 'phone|car|service date — new row on repeat' },
+  { name: 'Force New Visit', hint: 'Yes on repeat / re-service' },
 ];
 
 export type ApiTemplateRow = {

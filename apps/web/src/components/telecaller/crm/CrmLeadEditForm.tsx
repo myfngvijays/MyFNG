@@ -5,7 +5,8 @@ import { createPortal } from 'react-dom';
 import { useRouter, usePathname } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { formatPhoneDisplay, isForeignPhone, toLeadPhone } from '@/lib/phoneIntl';
-import { todayIstYmd } from '@/lib/crm/serviceVisits';
+import { deriveLastServiceDoneYmd, listPriorServiceYmds, todayIstYmd } from '@/lib/crm/serviceVisits';
+import { repeatServiceDoneGateMessage } from '@/lib/crm/repeatServiceDoneGate';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { mergeAdminStatusChoices } from '@/lib/telecaller/leadDisplayStatus';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
@@ -42,7 +43,7 @@ import CrmServicePlanPicker from '@/components/telecaller/crm/CrmServicePlanPick
 import CrmCarSearch from '@/components/telecaller/crm/CrmCarSearch';
 import LeadTagsPanel from '@/components/telecaller/crm/LeadTagsPanel';
 import LeadRecordingBrain from '@/components/telecaller/crm/LeadRecordingBrain';
-import CrmReferredByField from '@/components/telecaller/crm/CrmReferredByField';
+import CrmReferredByField, { CrmTheyReferredTable } from '@/components/telecaller/crm/CrmReferredByField';
 import {
   parseReferredBy,
   serializeReferredBy,
@@ -63,6 +64,11 @@ const PIPELINE = [
   { id: 'IN_SERVICE', label: 'In Service' },
   { id: 'DONE', label: 'Done' },
 ] as const;
+
+function isServiceDoneActivity(activityResult: string) {
+  const r = String(activityResult || '').trim().toUpperCase();
+  return r === 'SERVICE_DONE' || r === 'COMPLETED';
+}
 
 function pipelineActiveIndex(lead: any, activityResult: string): number {
   const result = String(activityResult || '').toUpperCase();
@@ -641,6 +647,8 @@ export type CrmLeadEditFormProps = {
   bookingsPanelStyle?: boolean;
   /** Portal target for status + Save in telecaller drawer header (element id). */
   panelHeaderActionsId?: string;
+  /** Portal target beside phone in drawer header (Repeat checkbox). */
+  panelHeaderLeftExtrasId?: string;
   /** WhatsApp ke side panel: layout column ke andar, save bar screen pe nahi. */
   sidePanel?: boolean;
   onCancel?: () => void;
@@ -702,6 +710,7 @@ export default function CrmLeadEditForm({
   embedded = false,
   bookingsPanelStyle = false,
   panelHeaderActionsId = 'lead-panel-header-actions',
+  panelHeaderLeftExtrasId = 'lead-panel-header-left-extras',
   sidePanel = false,
   onCancel,
   onSaved,
@@ -760,6 +769,7 @@ export default function CrmLeadEditForm({
   const statusBtnRef = useRef<HTMLButtonElement>(null);
   const [statusPos, setStatusPos] = useState<{ top: number; right: number } | null>(null);
   const [panelActionsHost, setPanelActionsHost] = useState<HTMLElement | null>(null);
+  const [panelLeftHost, setPanelLeftHost] = useState<HTMLElement | null>(null);
   const [carDisplay, setCarDisplay] = useState('');
   const [showSecondCar, setShowSecondCar] = useState(false);
   const [secondCar, setSecondCar] = useState<CrmSecondCar>(emptySecondCar());
@@ -823,6 +833,7 @@ export default function CrmLeadEditForm({
     callback_date: '',
     callback_time: '',
     service_done_date: '',
+    last_service_done_date: '',
     repeat_customer: false,
   });
   useEffect(() => {
@@ -898,13 +909,17 @@ export default function CrmLeadEditForm({
   useLayoutEffect(() => {
     if (!bookingsPanelStyle) {
       setPanelActionsHost(null);
+      setPanelLeftHost(null);
       return;
     }
-    const pick = () => setPanelActionsHost(document.getElementById(panelHeaderActionsId));
+    const pick = () => {
+      setPanelActionsHost(document.getElementById(panelHeaderActionsId));
+      setPanelLeftHost(document.getElementById(panelHeaderLeftExtrasId));
+    };
     pick();
     const id = window.requestAnimationFrame(pick);
     return () => window.cancelAnimationFrame(id);
-  }, [bookingsPanelStyle, panelHeaderActionsId, leadId]);
+  }, [bookingsPanelStyle, panelHeaderActionsId, panelHeaderLeftExtrasId, leadId]);
 
   useEffect(() => {
     if (!statusOpen) return;
@@ -1386,6 +1401,14 @@ export default function CrmLeadEditForm({
           const day = String(d.getDate()).padStart(2, '0');
           return `${y}-${m}-${day}`;
         })(),
+        last_service_done_date: (() => {
+          const meta =
+            leadData?.coupon_meta && typeof leadData.coupon_meta === 'object'
+              ? leadData.coupon_meta
+              : {};
+          const cur = String(meta.service_done_at || '').trim().slice(0, 10);
+          return deriveLastServiceDoneYmd(meta, cur);
+        })(),
         callback_date: (() => {
           const parts = isoToIstParts(leadData.next_follow_up_at);
           return parts?.ymd || '';
@@ -1498,14 +1521,75 @@ export default function CrmLeadEditForm({
     return regex.test(cleanNumber);
   }
 
-  const validateForm = (): boolean => true;
+  const validateForm = (): boolean => {
+    const prevMeta =
+      lead?.coupon_meta && typeof lead.coupon_meta === 'object' && !Array.isArray(lead.coupon_meta)
+        ? lead.coupon_meta
+        : {};
+    const nextMeta = {
+      ...prevMeta,
+      last_call_result: formData.activity_result,
+      repeat_customer: formData.repeat_customer,
+      service_done_at: isServiceDoneActivity(formData.activity_result)
+        ? String(formData.service_done_date || '').trim() || null
+        : (prevMeta as any).service_done_at,
+    };
+    const repeatMsg = repeatServiceDoneGateMessage({
+      lead: lead || {},
+      prevMeta: prevMeta as Record<string, any>,
+      nextMeta,
+      phoneSuggestsRepeat: Boolean(repeatCustomer) && !formData.repeat_customer,
+    });
+    if (repeatMsg) {
+      toast.error(repeatMsg, { duration: 6000 });
+      return false;
+    }
+    if (isServiceDoneActivity(formData.activity_result) && !String(formData.service_done_date || '').trim()) {
+      setErrors((prev) => ({ ...prev, service_done_date: 'Select service done date' }));
+      toast.error('Select service done date');
+      return false;
+    }
+    return true;
+  };
 
-  /** Service Done again is a new service, so it gets today's date. */
-  const withStatus = (prev: typeof formData, id: string) => ({
-    ...prev,
-    activity_result: id,
-    ...(id === 'SERVICE_DONE' && prev.activity_result !== 'SERVICE_DONE' ? { service_done_date: todayIstYmd() } : {}),
-  });
+  /** Service Done: empty date until telecaller picks (any past date up to today). */
+  const withStatus = (prev: typeof formData, id: string) => {
+    const enteringDone =
+      isServiceDoneActivity(id) && !isServiceDoneActivity(prev.activity_result);
+    const meta = lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
+    return {
+      ...prev,
+      activity_result: id,
+      ...(enteringDone
+        ? {
+            service_done_date: '',
+            last_service_done_date:
+              prev.service_done_date ||
+              deriveLastServiceDoneYmd(meta, '') ||
+              deriveLastServiceDoneYmd(meta, prev.service_done_date),
+          }
+        : {}),
+    };
+  };
+
+  const onRepeatCustomerChange = (checked: boolean) => {
+    touchLead();
+    setFormData((prev) => {
+      const meta = lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
+      return {
+        ...prev,
+        repeat_customer: checked,
+        ...(checked && isServiceDoneActivity(prev.activity_result)
+          ? {
+              last_service_done_date:
+                prev.last_service_done_date ||
+                prev.service_done_date ||
+                deriveLastServiceDoneYmd(meta, prev.service_done_date),
+            }
+          : {}),
+      };
+    });
+  };
 
   const handleSubmit = async (e?: React.FormEvent, quiet = false): Promise<boolean> => {
     e?.preventDefault();
@@ -1520,6 +1604,13 @@ export default function CrmLeadEditForm({
     if (quiet && (nothingChanged || !userEdited.current)) {
       activityBase.current = openedSnap;
       statusToastPending.current = false;
+      return true;
+    }
+    if (
+      quiet &&
+      isServiceDoneActivity(formData.activity_result) &&
+      !String(formData.service_done_date || '').trim()
+    ) {
       return true;
     }
 
@@ -1586,7 +1677,7 @@ export default function CrmLeadEditForm({
         custom_fields: customFieldValues,
         service_done_at:
           selectedActivity.id === 'SERVICE_DONE'
-            ? formData.service_done_date
+            ? String(formData.service_done_date || '').trim() || null
             : (prevMeta as any).service_done_at || null,
         profile_history: historyEntry ? [historyEntry, ...prevHistory].slice(0, 50) : prevHistory,
         flat_number: formData.flat_number.trim() || null,
@@ -1874,6 +1965,115 @@ export default function CrmLeadEditForm({
 
   const statusTone = panelStatusTone(formData.activity_result);
 
+  const showRepeatServiceDates =
+    isServiceDoneActivity(formData.activity_result) && Boolean(String(formData.last_service_done_date || '').trim());
+
+  const priorServiceYmds = (() => {
+    const meta =
+      lead?.coupon_meta && typeof lead.coupon_meta === 'object' && !Array.isArray(lead.coupon_meta)
+        ? lead.coupon_meta
+        : {};
+    const fromMeta = listPriorServiceYmds(meta, formData.service_done_date);
+    const last = String(formData.last_service_done_date || '').trim();
+    const merged = new Set(fromMeta);
+    if (last) merged.add(last.slice(0, 10));
+    return [...merged].sort((a, b) => b.localeCompare(a));
+  })();
+
+  const repeatStatusChip = (
+    <label
+      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 shadow-sm"
+      title="Customer serviced with MyFNG before"
+    >
+      <input
+        type="checkbox"
+        checked={Boolean(formData.repeat_customer)}
+        onChange={(e) => onRepeatCustomerChange(e.target.checked)}
+        className="h-4 w-4 shrink-0 rounded border-slate-400"
+      />
+      <span className="text-[11px] font-bold text-amber-950 whitespace-nowrap">Repeat</span>
+    </label>
+  );
+
+  const serviceDateChange = (value: string) => {
+    touchLead();
+    setFormData((prev) => ({ ...prev, service_done_date: value }));
+    if (errors.service_done_date) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next.service_done_date;
+        return next;
+      });
+    }
+  };
+
+  const serviceDoneDateOverview = isServiceDoneActivity(formData.activity_result) ? (
+    <div
+      className={`shrink-0 overflow-hidden rounded-lg border shadow-sm ${
+        showRepeatServiceDates
+          ? 'min-w-[min(100%,21rem)] max-w-full border-amber-300/80 bg-amber-50/90'
+          : 'min-w-[10.5rem] border-slate-200 bg-white'
+      }`}
+    >
+      {showRepeatServiceDates ? (
+        <div className="flex min-h-[4.25rem] items-stretch">
+          <div className="min-w-0 flex-1 border-r border-amber-200/80">
+            <div className="flex items-center justify-between bg-amber-100/90 px-2 py-1">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-amber-950">Prior services</span>
+              <span className="text-[9px] font-bold tabular-nums text-amber-900">{priorServiceYmds.length}</span>
+            </div>
+            <div className="max-h-16 overflow-y-auto overscroll-contain px-2 py-1.5">
+              <div className="flex flex-wrap gap-1">
+                {priorServiceYmds.length ? (
+                  priorServiceYmds.map((d) => (
+                    <span
+                      key={d}
+                      className="rounded border border-amber-200/90 bg-white px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-950"
+                    >
+                      {d}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-[10px] text-amber-900/70">—</span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="flex w-[10.25rem] shrink-0 flex-col justify-center bg-white/85 px-2 py-1.5">
+            <FieldLabel compact>New service</FieldLabel>
+            <input
+              type="date"
+              name="service_done_date"
+              value={formData.service_done_date || ''}
+              max={todayIstYmd()}
+              required
+              title="Select date (today or earlier)"
+              onChange={(e) => serviceDateChange(e.target.value)}
+              className={`${ic(Boolean(errors.service_done_date))} min-h-[2rem] text-xs`}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="px-2 py-1.5">
+          <FieldLabel compact>Service date</FieldLabel>
+          <input
+            type="date"
+            name="service_done_date"
+            value={formData.service_done_date || ''}
+            max={todayIstYmd()}
+            required
+            title="Select date (today or earlier)"
+            onChange={(e) => serviceDateChange(e.target.value)}
+            className={`${ic(Boolean(errors.service_done_date))} min-h-[2rem] text-xs`}
+          />
+        </div>
+      )}
+      {errors.service_done_date ? (
+        <p className="px-2 pb-1.5 text-[10px] font-semibold text-rose-600">{errors.service_done_date}</p>
+      ) : null}
+    </div>
+  ) : null;
+
   const bookingsPanelToolbar = (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <div className="flex min-w-0 max-w-full items-center gap-1.5">
@@ -2101,14 +2301,13 @@ export default function CrmLeadEditForm({
                   {formData.customer_phone || lead.customer_phone ? (
                     <span className="text-white/95">{isForeignPhone(formData.customer_phone || lead.customer_phone) ? formatPhoneDisplay(formData.customer_phone || lead.customer_phone) : formData.customer_phone || lead.customer_phone}</span>
                   ) : null}
+                  {repeatStatusChip}
                   {lead.created_at ? (
                     <span className="text-white/90">Created {formatDateTime(lead.created_at)}</span>
                   ) : null}
                 </p>
-                {repeatCustomer || formData.repeat_customer ? (
-                  <p className="mt-2 inline-flex max-w-full rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">
-                    Repeat Customer{repeatRemark ? ` · ${repeatRemark}` : ''}
-                  </p>
+                {repeatRemark && (repeatCustomer || formData.repeat_customer) ? (
+                  <p className="mt-1 text-[11px] font-medium text-amber-100">{repeatRemark}</p>
                 ) : null}
               </div>
             </div>
@@ -2304,6 +2503,7 @@ export default function CrmLeadEditForm({
       </div>
       ) : null}
       {bookingsPanelStyle && panelActionsHost ? createPortal(bookingsPanelToolbar, panelActionsHost) : null}
+      {bookingsPanelStyle && panelLeftHost ? createPortal(repeatStatusChip, panelLeftHost) : null}
 
       <form
         id="crm-lead-edit-form"
@@ -2799,60 +2999,58 @@ export default function CrmLeadEditForm({
             </div>
             {bookingsPanelStyle ? (
               <>
-                <div className="min-w-0">
-                  <FieldLabel compact>Referred By</FieldLabel>
-                  <CrmReferredByField
-                    leadId={leadId}
-                    value={referredBy}
-                    onChange={(next) => {
-                      touchLead();
-                      setReferredBy(next);
-                    }}
-                    referredTo={referredTo}
-                    leadHref={(id) => `${base}/leads/${id}`}
-                    className="space-y-0"
-                    hideLabel
-                    dense
-                  />
-                </div>
-                <div className="min-w-0">
-                  <FieldLabel compact>Workshop Remark</FieldLabel>
-                  <textarea
-                    name="activity_notes"
-                    value={formData.activity_notes}
-                    onChange={handleChange}
-                    rows={2}
-                    className={`${ic()} min-h-[2.25rem] max-h-28 resize-y`}
-                    placeholder="Workshop remark"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <FieldLabel compact>Telecaller Remark</FieldLabel>
-                  <textarea
-                    name="notes"
-                    value={formData.notes}
-                    onChange={handleChange}
-                    rows={2}
-                    className={`${ic()} min-h-[2.25rem] max-h-28 resize-y`}
-                    placeholder="Telecaller remark"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <FieldLabel compact>Repeat</FieldLabel>
-                  <label className={`${ic()} flex min-h-[2.25rem] cursor-pointer items-center gap-2`}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(formData.repeat_customer)}
-                      onChange={(e) =>
-                        setFormData((prev) => ({ ...prev, repeat_customer: e.target.checked }))
-                      }
-                      className="h-4 w-4 shrink-0 rounded border-slate-400"
+                <div className="col-span-full grid grid-cols-1 gap-2 lg:grid-cols-3">
+                  <div className="min-w-0">
+                    <FieldLabel compact>Referred By</FieldLabel>
+                    <CrmReferredByField
+                      leadId={leadId}
+                      value={referredBy}
+                      onChange={(next) => {
+                        touchLead();
+                        setReferredBy(next);
+                      }}
+                      referredTo={referredTo}
+                      leadHref={(id) => `${base}/leads/${id}`}
+                      className="space-y-0"
+                      hideLabel
+                      dense
+                      hideReferredTo
                     />
-                    <span className="text-xs font-semibold normal-case tracking-normal text-slate-800">
-                      Repeat
-                    </span>
-                  </label>
+                  </div>
+                  <div className="flex min-w-0 flex-col">
+                    <FieldLabel compact>Workshop Remark</FieldLabel>
+                    <textarea
+                      name="activity_notes"
+                      value={formData.activity_notes}
+                      onChange={handleChange}
+                      rows={2}
+                      className={`${ic()} min-h-[4.5rem] flex-1 resize-y`}
+                      placeholder="Workshop remark"
+                    />
+                  </div>
+                  <div className="flex min-w-0 flex-col">
+                    <FieldLabel compact>Telecaller Remark</FieldLabel>
+                    <textarea
+                      name="notes"
+                      value={formData.notes}
+                      onChange={handleChange}
+                      rows={2}
+                      className={`${ic()} min-h-[4.5rem] flex-1 resize-y`}
+                      placeholder="Telecaller remark"
+                    />
+                  </div>
                 </div>
+                {referredTo.length > 0 || serviceDoneDateOverview ? (
+                  <div className="col-span-full flex flex-wrap items-start gap-2 border-t border-slate-100 pt-2">
+                    {referredTo.length > 0 ? (
+                      <CrmTheyReferredTable
+                        referredTo={referredTo}
+                        leadHref={(id) => `${base}/leads/${id}`}
+                      />
+                    ) : null}
+                    {serviceDoneDateOverview}
+                  </div>
+                ) : null}
               </>
             ) : (
               <div
@@ -2873,15 +3071,6 @@ export default function CrmLeadEditForm({
                   leadHref={(id) => `${base}/leads/${id}`}
                   className="space-y-3"
                 />
-                <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(formData.repeat_customer)}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, repeat_customer: e.target.checked }))}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300"
-                  />
-                  <span className="text-xs font-semibold text-slate-900">Repeat Customer</span>
-                </label>
               </div>
             )}
             {customFieldDefs.length > 0 ? (

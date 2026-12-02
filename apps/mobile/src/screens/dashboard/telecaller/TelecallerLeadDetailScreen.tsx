@@ -27,6 +27,8 @@ import { workshopPublicPageAddress } from '../../../lib/workshopDisplay';
 import { formatPreferredSlotLabel } from '../../../lib/preferredSlot';
 import { useAuth } from '../../../context/AuthContext';
 import { apiFetch } from '../../../lib/api';
+import { deriveLastServiceDoneYmd, listPriorServiceYmds, todayIstYmd } from '../../../lib/serviceVisits';
+import { repeatServiceDoneBlocked } from '../../../lib/repeatServiceDoneGate';
 import { closeLeadFollowUps, crmLeadClosedForFollowUp } from '../../../lib/telecaller/crmFollowUpClose';
 import LeadRecordingBrain from '../../../components/telecaller/LeadRecordingBrain';
 import { parseIds } from '../../../lib/parseIds';
@@ -593,6 +595,7 @@ export default function TelecallerLeadDetailScreen({
     date: '',
     time: '',
     serviceDate: '',
+    lastServiceDate: '',
   });
   const [statusOptions, setStatusOptions] =
     useState<CallDisposition[]>(DEFAULT_STATUS_OPTIONS);
@@ -829,6 +832,7 @@ export default function TelecallerLeadDetailScreen({
         const day = String(d.getDate()).padStart(2, '0');
         return `${y}-${m}-${day}`;
       })(),
+      lastServiceDate: deriveLastServiceDoneYmd(meta, String(meta.service_done_at || '').slice(0, 10)),
     }));
     const bag = meta.custom_fields;
     setCustomFieldValues(
@@ -904,6 +908,29 @@ export default function TelecallerLeadDetailScreen({
     }
     if (!quiet && !/^[6-9]\d{9}$/.test(editForm.customer_phone.replace(/\D/g, ''))) {
       Alert.alert('Missing info', 'Valid 10-digit phone required');
+      return false;
+    }
+    if (
+      activityData.result === 'SERVICE_DONE' &&
+      !String(activityData.serviceDate || '').trim()
+    ) {
+      if (!quiet) Alert.alert('Missing info', 'Select service done date');
+      return false;
+    }
+    const repeatBlock = repeatServiceDoneBlocked(
+      couponMeta,
+      {
+        ...couponMeta,
+        last_call_result: activityData.result,
+        repeat_customer: editForm.repeat_customer,
+        service_done_at:
+          activityData.result === 'SERVICE_DONE' ? activityData.serviceDate : couponMeta.service_done_at,
+      },
+      Boolean(editForm.repeat_customer),
+      Boolean(repeatCustomer) && !editForm.repeat_customer,
+    );
+    if (repeatBlock) {
+      if (!quiet) Alert.alert('Service Done', repeatBlock);
       return false;
     }
     saveInFlightRef.current = true;
@@ -1391,6 +1418,16 @@ export default function TelecallerLeadDetailScreen({
       last_other_reason: opt.id === 'OTHER' ? otherReason || null : null,
       last_call_at: new Date().toISOString(),
     };
+    const repeatBlock = repeatServiceDoneBlocked(
+      prevMeta,
+      nextMeta,
+      Boolean(editForm.repeat_customer),
+      Boolean(repeatCustomer) && !editForm.repeat_customer,
+    );
+    if (repeatBlock && opt.id === 'SERVICE_DONE') {
+      Alert.alert('Service Done', repeatBlock);
+      return;
+    }
     setStatusSaving(true);
     setEditing(true);
     activityTouchedRef.current = true;
@@ -1399,11 +1436,16 @@ export default function TelecallerLeadDetailScreen({
     setActivityData((prev) => ({
       ...prev,
       result: opt.id,
-      // Service Done again is a new service, so it gets today's date.
       serviceDate:
+        opt.id === 'SERVICE_DONE' && prev.result !== 'SERVICE_DONE' ? '' : prev.serviceDate,
+      lastServiceDate:
         opt.id === 'SERVICE_DONE' && prev.result !== 'SERVICE_DONE'
-          ? new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10)
-          : prev.serviceDate,
+          ? prev.serviceDate ||
+            deriveLastServiceDoneYmd(
+              lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {},
+              '',
+            )
+          : prev.lastServiceDate,
       lostReason: opt.id === 'LOST' ? lostReason : '',
       otherReason: opt.id === 'OTHER' ? otherReason : '',
     }));
@@ -3584,33 +3626,74 @@ export default function TelecallerLeadDetailScreen({
             <Text style={{ fontSize: 13, color: '#94A3B8' }}>Not set</Text>
           )}
           {referredTo.length > 0 ? (
-            <View style={{ marginTop: 12 }}>
-              <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B', marginBottom: 6 }}>
-                THEY REFERRED
-              </Text>
-              {referredTo.map((row) => (
-                <TouchableOpacity
-                  key={row.id}
+            <View
+              style={{
+                marginTop: 12,
+                alignSelf: 'flex-start',
+                maxWidth: 320,
+                width: '100%',
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: 'rgba(2, 61, 149, 0.25)',
+                overflow: 'hidden',
+                backgroundColor: '#E8F2FF',
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: '#C5DCFF',
+                  paddingHorizontal: 8,
+                  paddingVertical: 6,
+                }}
+              >
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#023D95', letterSpacing: 0.4 }}>
+                  THEY REFERRED
+                </Text>
+                <Text
                   style={{
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    paddingVertical: 8,
-                    borderBottomWidth: StyleSheet.hairlineWidth,
-                    borderBottomColor: '#E2E8F0',
+                    fontSize: 9,
+                    fontWeight: '800',
+                    color: '#023D95',
+                    backgroundColor: 'rgba(2, 61, 149, 0.12)',
+                    borderRadius: 8,
+                    paddingHorizontal: 6,
+                    overflow: 'hidden',
                   }}
-                  onPress={() => navigation?.navigate?.('TelecallerLeadDetail', { leadId: row.id })}
                 >
-                  <View>
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>
+                  {referredTo.length}
+                </Text>
+              </View>
+              <View style={{ maxHeight: 88, backgroundColor: '#F3F8FF' }}>
+                {referredTo.map((row, idx) => (
+                  <TouchableOpacity
+                    key={row.id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderTopWidth: idx ? StyleSheet.hairlineWidth : 0,
+                      borderTopColor: 'rgba(2, 61, 149, 0.12)',
+                    }}
+                    onPress={() => navigation?.navigate?.('TelecallerLeadDetail', { leadId: row.id })}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#0F172A' }}
+                    >
                       {row.customer_name || '—'}
                     </Text>
-                    <Text style={{ fontSize: 12, color: '#64748B' }}>{row.customer_phone || '—'}</Text>
-                  </View>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.primary }}>
-                    {row.lead_number || 'Open'}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+                    <Text style={{ fontSize: 10, color: '#64748B' }}>{row.customer_phone || '—'}</Text>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: COLORS.primary }}>
+                      {row.lead_number || 'Open'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
             </View>
           ) : null}
           <View style={styles.repeatSwitchRow}>
@@ -3621,12 +3704,120 @@ export default function TelecallerLeadDetailScreen({
             <TouchableOpacity
               accessibilityRole="switch"
               accessibilityState={{ checked: Boolean(editForm.repeat_customer) }}
-              onPress={() => setEditField('repeat_customer', !editForm.repeat_customer)}
+              onPress={() => {
+                const next = !editForm.repeat_customer;
+                setEditField('repeat_customer', next);
+                if (next && activityData.result === 'SERVICE_DONE') {
+                  activityTouchedRef.current = true;
+                  const meta =
+                    lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
+                  setActivityData((prev) => ({
+                    ...prev,
+                    lastServiceDate:
+                      prev.lastServiceDate ||
+                      prev.serviceDate ||
+                      deriveLastServiceDoneYmd(meta, prev.serviceDate),
+                  }));
+                }
+              }}
               style={[styles.switchTrack, editForm.repeat_customer && styles.switchTrackOn]}
             >
               <View style={[styles.switchThumb, editForm.repeat_customer && styles.switchThumbOn]} />
             </TouchableOpacity>
           </View>
+          {activityData.result === 'SERVICE_DONE' ? (() => {
+            const meta =
+              lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
+            const showPrior = Boolean(String(activityData.lastServiceDate || '').trim());
+            const priorYmds = (() => {
+              const list = listPriorServiceYmds(meta, activityData.serviceDate);
+              const last = String(activityData.lastServiceDate || '').trim().slice(0, 10);
+              const merged = new Set(list);
+              if (last) merged.add(last);
+              return [...merged].sort((a, b) => b.localeCompare(a));
+            })();
+            return showPrior ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'stretch',
+                  marginTop: 10,
+                  maxWidth: 340,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: 'rgba(217, 119, 6, 0.45)',
+                  overflow: 'hidden',
+                  backgroundColor: '#FFFBEB',
+                }}
+              >
+                <View style={{ flex: 1, minWidth: 0, borderRightWidth: 1, borderRightColor: 'rgba(217, 119, 6, 0.25)' }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      backgroundColor: '#FEF3C7',
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#78350F' }}>PRIOR SERVICES</Text>
+                    <Text style={{ fontSize: 9, fontWeight: '800', color: '#92400E' }}>{priorYmds.length}</Text>
+                  </View>
+                  <View style={{ maxHeight: 64, padding: 8, flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                    {priorYmds.length ? (
+                      priorYmds.map((d) => (
+                        <Text
+                          key={d}
+                          style={{
+                            fontSize: 10,
+                            fontWeight: '700',
+                            color: '#78350F',
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#FDE68A',
+                            borderRadius: 6,
+                            paddingHorizontal: 6,
+                            paddingVertical: 2,
+                          }}
+                        >
+                          {d}
+                        </Text>
+                      ))
+                    ) : (
+                      <Text style={{ fontSize: 10, color: '#92400E' }}>—</Text>
+                    )}
+                  </View>
+                </View>
+                <View style={{ width: 132, paddingHorizontal: 8, paddingVertical: 8, justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.85)' }}>
+                  <Text style={styles.formLabel}>New service date</Text>
+                  <TextInput
+                    style={styles.inlineNotes}
+                    placeholder="Select date"
+                    placeholderTextColor={COLORS.textSecondary}
+                    value={activityData.serviceDate}
+                    onChangeText={(serviceDate) => {
+                      activityTouchedRef.current = true;
+                      setActivityData((prev) => ({ ...prev, serviceDate }));
+                    }}
+                  />
+                </View>
+              </View>
+            ) : (
+              <View style={{ marginTop: 10, minWidth: 140 }}>
+                <Text style={styles.formLabel}>Service done date</Text>
+                <TextInput
+                  style={styles.inlineNotes}
+                  placeholder="Select date"
+                  placeholderTextColor={COLORS.textSecondary}
+                  value={activityData.serviceDate}
+                  onChangeText={(serviceDate) => {
+                    activityTouchedRef.current = true;
+                    setActivityData((prev) => ({ ...prev, serviceDate }));
+                  }}
+                />
+              </View>
+            );
+          })() : null}
         </View>
         ) : null}
       </View>
@@ -3789,10 +3980,22 @@ export default function TelecallerLeadDetailScreen({
 
               {activityData.result === 'SERVICE_DONE' ? (
                 <>
-                  <Text style={styles.formLabel}>Service done date</Text>
+                  {editForm.repeat_customer || activityData.lastServiceDate ? (
+                    <>
+                      <Text style={styles.formLabel}>Last service date</Text>
+                      <View style={[styles.inlineNotes, { backgroundColor: '#f1f5f9', justifyContent: 'center' }]}>
+                        <Text style={{ color: COLORS.textSecondary, fontWeight: '600' }}>
+                          {activityData.lastServiceDate || '—'}
+                        </Text>
+                      </View>
+                      <Text style={styles.formLabel}>New service date</Text>
+                    </>
+                  ) : (
+                    <Text style={styles.formLabel}>Service done date</Text>
+                  )}
                   <TextInput
                     style={styles.inlineNotes}
-                    placeholder="YYYY-MM-DD"
+                    placeholder="Select date"
                     placeholderTextColor={COLORS.textSecondary}
                     value={activityData.serviceDate}
                     onChangeText={(serviceDate) =>
@@ -4132,10 +4335,22 @@ export default function TelecallerLeadDetailScreen({
 
             {activityData.result === 'SERVICE_DONE' ? (
               <>
-                <Text style={styles.formLabel}>Service done date</Text>
+                {editForm.repeat_customer || activityData.lastServiceDate ? (
+                  <>
+                    <Text style={styles.formLabel}>Last service date</Text>
+                    <View style={[styles.inlineNotes, { backgroundColor: '#f1f5f9', justifyContent: 'center' }]}>
+                      <Text style={{ color: COLORS.textSecondary, fontWeight: '600' }}>
+                        {activityData.lastServiceDate || '—'}
+                      </Text>
+                    </View>
+                    <Text style={styles.formLabel}>New service date</Text>
+                  </>
+                ) : (
+                  <Text style={styles.formLabel}>Service done date</Text>
+                )}
                 <TextInput
                   style={styles.inlineNotes}
-                  placeholder="YYYY-MM-DD"
+                  placeholder="Select date"
                   placeholderTextColor={COLORS.textSecondary}
                   value={activityData.serviceDate}
                   onChangeText={(serviceDate) =>

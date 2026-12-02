@@ -14,6 +14,7 @@ import { createClient } from '@/lib/supabase/client';
 import Link from 'next/link';
 import SendWhatsAppModal from '@/components/shared/SendWhatsAppModal';
 import CrmLeadEditForm from '@/components/telecaller/crm/CrmLeadEditForm';
+import { CrmTheyReferredTable } from '@/components/telecaller/crm/CrmReferredByField';
 import LeadTagsPanel from '@/components/telecaller/crm/LeadTagsPanel';
 import LeadTimelinePanel from '@/components/telecaller/crm/LeadTimelinePanel';
 import LeadPanelQuickActions from '@/components/telecaller/crm/LeadPanelQuickActions';
@@ -863,20 +864,35 @@ export function LeadDetailContent({
   const panelHeader = isPanel ? (
     <div className="sticky top-0 z-40 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-white px-3 py-2 sm:px-4">
       <div className="min-w-0 flex-1">
-        <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-bold text-gray-900 sm:text-base">
-          <Car className="h-4 w-4 shrink-0 text-brand-primary" />
-          <span className="truncate">Service Lead Details</span>
-          {lead.customer_name || lead.customer_phone ? (
-            <span className="hidden font-normal text-gray-500 sm:inline">
-              · {[lead.customer_name, lead.customer_phone].filter(Boolean).join(' · ')}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm sm:text-base">
+          <Car className="h-4 w-4 shrink-0 text-brand-primary" aria-hidden />
+          <span className="shrink-0 font-bold text-gray-900">Service Lead Details</span>
+          {lead.customer_name ? (
+            <>
+              <span className="shrink-0 font-normal text-gray-300" aria-hidden>
+                |
+              </span>
+              <span className="min-w-0 truncate font-semibold text-gray-900">{lead.customer_name}</span>
+            </>
+          ) : null}
+          {lead.customer_phone ? (
+            <>
+              <span className="shrink-0 font-normal text-gray-300" aria-hidden>
+                |
+              </span>
+              <span className="shrink-0 font-semibold tabular-nums text-gray-800">{lead.customer_phone}</span>
+            </>
+          ) : null}
+          <div id="lead-panel-header-left-extras" className="inline-flex shrink-0 items-center" />
+          {repeatCustomer && repeatRemark ? (
+            <span
+              className="hidden min-w-0 truncate text-[10px] font-medium text-amber-800 sm:inline"
+              title={repeatRemark}
+            >
+              · {repeatRemark}
             </span>
           ) : null}
-        </h3>
-        {repeatCustomer ? (
-          <p className="mt-0.5 truncate pl-5 text-[10px] font-semibold text-amber-800">
-            Repeat Customer{repeatRemark ? ` · ${repeatRemark}` : ''}
-          </p>
-        ) : null}
+        </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
         <div id="lead-panel-header-actions" className="flex flex-wrap items-center gap-1.5" />
@@ -1429,31 +1445,7 @@ export function LeadDetailContent({
                     </div>
                   ) : null}
                   {referredTo.length > 0 ? (
-                    <div className="overflow-x-auto">
-                      <p className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1.5">They referred</p>
-                      <table className="w-full text-sm">
-                        <thead>
-                          <tr className="text-left text-[11px] font-bold uppercase text-slate-400">
-                            <th className="pb-2 pr-3">Name</th>
-                            <th className="pb-2 pr-3">Number</th>
-                            <th className="pb-2">Lead</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {referredTo.map((row) => (
-                            <tr key={row.id} className="border-t border-slate-100">
-                              <td className="py-2 pr-3 font-semibold">{row.customer_name || '—'}</td>
-                              <td className="py-2 pr-3 text-slate-600">{row.customer_phone || '—'}</td>
-                              <td className="py-2">
-                                <Link href={`${base}/leads/${row.id}`} className="font-bold text-[#023D95] hover:underline">
-                                  {row.lead_number || 'Open'}
-                                </Link>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                    <CrmTheyReferredTable referredTo={referredTo} leadHref={(id) => `${base}/leads/${id}`} />
                   ) : null}
                 </div>
               );

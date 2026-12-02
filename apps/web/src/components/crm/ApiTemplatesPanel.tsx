@@ -91,7 +91,13 @@ const SAMPLE_PAYLOAD = `{
   "service_done": "{{Service Done}}",
   "system_note": "{{ACTION_text}}",
   "employe": "{{ASSIGNEE_EMAIL}}",
-  "repeat_customer": "{{Repeat Customer}}"
+  "repeat_customer": "{{Repeat Customer}}",
+  "lead_number": "{{Lead Number}}",
+  "service_done_date": "{{Service Done YMD}}",
+  "visit_key": "{{Visit Key}}",
+  "billtracking": "{{Bill Tracking}}",
+  "bill_upload": "{{Bill Upload}}",
+  "pendingbillslink": "{{Pending Bills Link}}"
 }`;
 
 function emptyDraft(): Draft {

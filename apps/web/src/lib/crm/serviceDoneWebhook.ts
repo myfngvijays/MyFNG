@@ -1,5 +1,13 @@
 import 'server-only';
 import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
+import {
+  allowAnotherServiceDoneApi,
+  alreadySentThisServiceVisit,
+  becameServiceDone,
+  needsServiceDoneApiSend,
+  serviceDoneVisitKey,
+  workshopBillAwaitingFields,
+} from '@/lib/crm/serviceDoneResend';
 import { hasApiTemplate, normalizeCrmResult, runApiTemplatesForStatusChange } from '@/lib/crm/apiTemplates';
 
 /**
@@ -27,10 +35,7 @@ export function isServiceDoneResult(value: unknown): boolean {
   return v === 'SERVICE_DONE' || v === 'COMPLETED';
 }
 
-/** True when this save moved the lead into Service Done. */
-export function becameServiceDone(prevResult: unknown, nextResult: unknown): boolean {
-  return isServiceDoneResult(nextResult) && !isServiceDoneResult(prevResult);
-}
+export { becameServiceDone } from '@/lib/crm/serviceDoneResend';
 
 function istDateTime(d = new Date()) {
   return new Intl.DateTimeFormat('en-GB', {
@@ -78,7 +83,8 @@ export function buildWorkshopLeadPayload(
     .filter((v) => v && v.toUpperCase() !== 'NA')
     .join(' ');
   const carNo = str(lead.vehicle_number);
-  const doneAt = new Date();
+  const doneRaw = str(meta.service_done_at);
+  const doneAt = doneRaw && !Number.isNaN(Date.parse(doneRaw)) ? new Date(doneRaw) : new Date();
   return {
     lead_phone: phone10(lead.customer_phone),
     lead_person_name: str(lead.customer_name),
@@ -96,6 +102,7 @@ export function buildWorkshopLeadPayload(
     system_note: `Service Done${opts.actorName ? ` by ${opts.actorName}` : ''} · MyFNG ${str(lead.lead_number)}`.trim(),
     employe: str(opts.assigneeEmail),
     repeat_customer: importedRepeatChecked(lead) ? 'Yes' : 'No',
+    ...workshopBillAwaitingFields(lead, meta),
   };
 }
 
@@ -124,8 +131,12 @@ export async function sendServiceDoneToWorkshopPanel(
   if (!isServiceDoneResult(meta.last_call_result) && !isServiceDoneResult(lead.status)) {
     return { ok: false, skipped: 'lead is not Service Done' };
   }
+  const allowResend = allowAnotherServiceDoneApi(lead, meta);
+  if (allowResend && alreadySentThisServiceVisit(meta)) {
+    return { ok: true, skipped: 'already sent for this service date' };
+  }
   const lastSent = Date.parse(str(meta.service_done_api_at));
-  if (Number.isFinite(lastSent) && Date.now() - lastSent < DEDUPE_MS) {
+  if (!allowResend && Number.isFinite(lastSent) && Date.now() - lastSent < DEDUPE_MS) {
     return { ok: true, skipped: 'already sent' };
   }
 
@@ -177,7 +188,11 @@ export async function sendServiceDoneToWorkshopPanel(
     freshMeta.service_done_api_at = result.ok ? nowIso : null; // failed → allow a retry on next save
     freshMeta.service_done_api_status = result.status ?? null;
     freshMeta.service_done_api_error = result.ok ? null : result.error || 'failed';
-    if (result.ok) freshMeta.service_done_api_sent_at = nowIso;
+    if (result.ok) {
+      freshMeta.service_done_api_sent_at = nowIso;
+      const vk = serviceDoneVisitKey(freshMeta);
+      if (vk) freshMeta.service_done_api_visit_at = vk;
+    }
     await db.from('service_leads').update({ coupon_meta: freshMeta }).eq('id', leadId);
   } catch {
     /* stamp is best-effort */
@@ -202,12 +217,33 @@ export function queueLeadStatusApis(
 ) {
   const prev = normalizeCrmResult(prevResult);
   const next = normalizeCrmResult(nextResult);
-  if (!next || prev === next) return;
+  if (!next) return;
   void (async () => {
-    const matched = await runApiTemplatesForStatusChange(db, leadId, prev, next, { name: actorName || null });
-    // Env fallback only while no Service Done template is set up at all.
-    // A template switched OFF means "send nothing".
-    if (!matched && becameServiceDone(prev, next) && !(await hasApiTemplate(db, 'SERVICE_DONE'))) {
+    let matched: number | null = 0;
+    let fired = 0;
+    if (prev !== next) {
+      ({ matched, fired } = await runApiTemplatesForStatusChange(db, leadId, prev, next, {
+        name: actorName || null,
+      }));
+    }
+    const { data: freshRow } = await db
+      .from('service_leads')
+      .select('coupon_meta, customer_phone, meta, lead_number')
+      .eq('id', leadId)
+      .maybeSingle();
+    const freshMeta =
+      freshRow?.coupon_meta && typeof freshRow.coupon_meta === 'object' ? freshRow.coupon_meta : {};
+    const wantServiceDone = needsServiceDoneApiSend(prev, next, freshMeta, freshRow || {});
+    if (prev === next) {
+      if (!wantServiceDone) return;
+      ({ matched, fired } = await runApiTemplatesForStatusChange(db, leadId, prev, next, {
+        name: actorName || null,
+      }));
+    }
+    if (!wantServiceDone) return;
+    if (fired > 0) return;
+    const hasTpl = await hasApiTemplate(db, 'SERVICE_DONE');
+    if (!hasTpl || matched === 0 || matched === null || (matched > 0 && fired === 0)) {
       await sendServiceDoneToWorkshopPanel(db, leadId, { actorName });
     }
   })().catch((e) => console.warn('[lead-status apis] error', leadId, e?.message || e));

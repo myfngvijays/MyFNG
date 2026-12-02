@@ -1,5 +1,13 @@
 import 'server-only';
 import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
+import {
+  alreadySentThisServiceVisit,
+  isReServiceDoneSend,
+  needsServiceDoneApiSend,
+  serviceDoneVisitKey,
+  workshopBillAwaitingFields,
+} from '@/lib/crm/serviceDoneResend';
+import { dayYmd } from '@/lib/crm/serviceVisits';
 import { CRM_RESULT_LABELS } from '@/lib/crm/apiTemplateShared';
 
 /**
@@ -40,8 +48,20 @@ export type RunResult = {
 };
 
 const DEDUPE_MS = 5 * 60_000;
-/** A once-per-lead template may send a repeat customer again after this long. */
-const REPEAT_VISIT_MS = 12 * 60 * 60_000;
+
+async function stampServiceDoneVisitKey(db: any, leadId: string, visitKey: string) {
+  const key = String(visitKey || '').trim().slice(0, 10);
+  if (!key) return;
+  try {
+    const { data: fresh } = await db.from('service_leads').select('coupon_meta').eq('id', leadId).maybeSingle();
+    const meta =
+      fresh?.coupon_meta && typeof fresh.coupon_meta === 'object' ? { ...fresh.coupon_meta } : {};
+    meta.service_done_api_visit_at = key;
+    await db.from('service_leads').update({ coupon_meta: meta }).eq('id', leadId);
+  } catch {
+    /* best-effort */
+  }
+}
 
 export function normalizeCrmResult(value: unknown): string {
   const v = String(value || '').trim().toUpperCase();
@@ -148,6 +168,9 @@ export function buildLeadVariables(
     str(lead.lead_number) || str(lead.id),
   )}`;
   const actor = str(ctx.actorName);
+  const doneRaw = str(meta.service_done_at);
+  const doneAt = doneRaw && !Number.isNaN(Date.parse(doneRaw)) ? new Date(doneRaw) : now;
+  const billFields = workshopBillAwaitingFields(lead, meta);
 
   const vars: Record<string, string> = {
     phone: phone10,
@@ -179,7 +202,8 @@ export function buildLeadVariables(
     leadid: leadLink,
     leaduuid: str(lead.id),
     source: str(lead.lead_source),
-    servicedone: istDateTime(now),
+    servicedone: istDateTime(doneAt),
+    servicedoneymd: dayYmd(meta.service_done_at) || dayYmd(doneAt),
     datetime: istDateTime(now),
     sentat: istDateTime24(now),
     service: str(lead.service_type),
@@ -189,6 +213,12 @@ export function buildLeadVariables(
     assigneeemail: str(lead._assignee_email),
     assigneename: str(lead._assignee_name),
     repeatcustomer: importedRepeatChecked(lead) ? 'Yes' : 'No',
+    billtracking: billFields.billtracking,
+    billupload: billFields.bill_upload,
+    billattached: billFields.bill_attached,
+    pendingbillslink: billFields.pendingbillslink,
+    visitkey: billFields.visit_key,
+    forcenewvisit: billFields.force_new_visit,
   };
   return vars;
 }
@@ -427,10 +457,19 @@ export async function runApiTemplatesForStatusChange(
   prevResult: unknown,
   nextResult: unknown,
   actor: { name?: string | null; id?: string | null } = {},
-): Promise<number | null> {
+): Promise<{ matched: number | null; fired: number }> {
   const prev = normalizeCrmResult(prevResult);
   const next = normalizeCrmResult(nextResult);
-  if (!next || next === prev) return 0;
+  if (!next) return { matched: 0, fired: 0 };
+
+  const leadEarly = next === prev ? await loadLeadForTemplate(db, { id: leadId }) : null;
+  if (next === prev) {
+    const metaEarly =
+      leadEarly?.coupon_meta && typeof leadEarly.coupon_meta === 'object' ? leadEarly.coupon_meta : {};
+    if (!leadEarly || !needsServiceDoneApiSend(prev, next, metaEarly, leadEarly)) {
+      return { matched: 0, fired: 0 };
+    }
+  }
 
   const { data: templates, error } = await db
     .from('crm_api_templates')
@@ -439,23 +478,22 @@ export async function runApiTemplatesForStatusChange(
     .eq('is_active', true)
     .is('deleted_at', null);
   if (error) {
-    if (isMissingTable(error)) return null;
+    if (isMissingTable(error)) return { matched: null, fired: 0 };
     console.warn('[api-templates] load failed', error.message);
-    return 0;
+    return { matched: 0, fired: 0 };
   }
-  if (!templates?.length) return 0;
+  if (!templates?.length) return { matched: 0, fired: 0 };
 
   const lead = await loadLeadForTemplate(db, { id: leadId });
-  if (!lead) return templates.length;
+  if (!lead) return { matched: templates.length, fired: 0 };
 
   const since = new Date(Date.now() - DEDUPE_MS).toISOString();
   const leadMeta = lead.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
   let fired = 0;
-  // Repeat ticked, then Service Done again: a new job on the same lead, not a resend.
-  const repeatVisit = next === 'SERVICE_DONE' && importedRepeatChecked(lead);
-  const sinceRepeat = new Date(Date.now() - REPEAT_VISIT_MS).toISOString();
+  const reServiceDone = isReServiceDoneSend(prev, next, lead, leadMeta);
+  const visitKey = reServiceDone ? serviceDoneVisitKey(leadMeta) : '';
   for (const tpl of templates as ApiTemplate[]) {
-    if (tpl.send_once_per_lead && !repeatVisit) {
+    if (tpl.send_once_per_lead && !reServiceDone) {
       // Booking confirmed leads the old sheet code already sent carry won_sheet_at.
       if (next === 'BOOKING_CONFIRMED' && leadMeta.won_sheet_at) continue;
       const { data: ever } = await db
@@ -467,6 +505,18 @@ export async function runApiTemplatesForStatusChange(
         .eq('ok', true)
         .limit(1);
       if (ever?.length) continue;
+    } else if (reServiceDone) {
+      if (alreadySentThisServiceVisit(leadMeta)) continue;
+      const { data: recent } = await db
+        .from('crm_api_template_runs')
+        .select('id')
+        .eq('template_id', tpl.id)
+        .eq('lead_id', leadId)
+        .eq('trigger', next)
+        .eq('ok', true)
+        .gte('created_at', since)
+        .limit(1);
+      if (recent?.length) continue;
     } else {
       // Two save paths can fire for one click — send once per template + lead + status.
       const { data: recent } = await db
@@ -476,17 +526,20 @@ export async function runApiTemplatesForStatusChange(
         .eq('lead_id', leadId)
         .eq('trigger', next)
         .eq('ok', true)
-        .gte('created_at', tpl.send_once_per_lead ? sinceRepeat : since)
+        .gte('created_at', since)
         .limit(1);
       if (recent?.length) continue;
     }
     const res = await executeTemplate(db, tpl, lead, { trigger: next, actorName: actor.name, actorId: actor.id });
     fired += 1;
+    if (res.ok && next === 'SERVICE_DONE' && visitKey) {
+      await stampServiceDoneVisitKey(db, leadId, visitKey);
+    }
     // Keep the Booking Confirmed list's "on sheet" flag working for once-per-lead sheet templates.
     if (res.ok && tpl.send_once_per_lead && next === 'BOOKING_CONFIRMED') {
       await stampWonSheet(db, leadId);
     }
   }
   if (fired) console.log('[api-templates] fired', fired, 'for', lead.lead_number, next);
-  return templates.length;
+  return { matched: templates.length, fired };
 }
