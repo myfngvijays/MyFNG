@@ -300,6 +300,7 @@ export async function POST(request: NextRequest) {
       lead_type: serviceLeadType || toServiceLeadType(String(lead?.lead_type || 'NORMAL')),
       lead_source: leadSource,
       created_from: lead?.created_from || (isMobileClient ? 'MOBILE_APP' : 'WEB'),
+      is_incomplete: false,
       status: lead?.status || 'NEW',
       customer_name: customerName,
       customer_phone: customerPhone,

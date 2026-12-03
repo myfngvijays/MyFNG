@@ -63,18 +63,29 @@ type AllocationRow = {
 type TabId = 'allocation' | 'sources' | 'anyone' | 'triggers' | 'api' | 'whatsapp';
 type TriggerStatusFilter = 'active' | 'inactive' | 'all';
 
+type WaTemplateStatus = {
+  templateName?: string;
+  exists?: boolean;
+  isApproved?: boolean;
+  metaStatus: string | null;
+  metaCategory?: string | null;
+  isUtility?: boolean;
+  canSendTemplate: boolean;
+};
+
 type WaLeadAlertState = {
   settings: { enabled: boolean };
-  template_status: {
-    templateName: string;
-    exists: boolean;
-    isApproved: boolean;
-    metaStatus: string | null;
-    metaCategory?: string | null;
-    isUtility?: boolean;
-    canSendTemplate: boolean;
-  };
+  template_status: WaTemplateStatus & { templateName: string; exists: boolean; isApproved: boolean };
   template_preview: {
+    template_name: string;
+    display_name: string;
+    body_text: string;
+    header_text?: string;
+    category?: string;
+    example_values: readonly string[];
+  };
+  full_booking_template_status?: WaTemplateStatus;
+  full_booking_template_preview?: {
     template_name: string;
     display_name: string;
     body_text: string;
@@ -176,6 +187,8 @@ export default function TelecallerDistributionPage() {
         settings: json.settings,
         template_status: json.template_status,
         template_preview: json.template_preview,
+        full_booking_template_status: json.full_booking_template_status,
+        full_booking_template_preview: json.full_booking_template_preview,
       });
       if (!waTestTelecallerId && Array.isArray(telecallers) && telecallers[0]?.id) {
         setWaTestTelecallerId(telecallers[0].id);
@@ -211,7 +224,9 @@ export default function TelecallerDistributionPage() {
     }
   }
 
-  async function runWaAction(action: 'create-template' | 'sync-template' | 'test-send') {
+  async function runWaAction(
+    action: 'create-template' | 'sync-template' | 'test-send' | 'create-full-booking-template',
+  ) {
     setWaBusy(true);
     setWaMessage(null);
     setWaError(null);
@@ -235,7 +250,11 @@ export default function TelecallerDistributionPage() {
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json?.error || json?.message || 'Action failed');
-      setWaMessage(json.message || 'Done');
+      const wabaNote =
+        Array.isArray(json.waba_results) && json.waba_results.length
+          ? ` · ${json.waba_results.map((r: { label?: string; metaStatus?: string; ok?: boolean }) => `${r.label || 'WABA'}: ${r.ok ? r.metaStatus || 'OK' : 'fail'}`).join(' · ')}`
+          : '';
+      setWaMessage((json.message || 'Done') + wabaNote);
       void loadWaAlert();
     } catch (e: unknown) {
       setWaError(e instanceof Error ? e.message : 'Action failed');
@@ -1482,6 +1501,50 @@ export default function TelecallerDistributionPage() {
                   </button>
                 </div>
               </div>
+
+              {waAlert.full_booking_template_preview ? (
+                <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-4 space-y-3">
+                  <div>
+                    <div className="text-sm font-semibold">Full App/Web booking — telecaller + manager</div>
+                    <p className="text-[11px] text-gray-600 mt-0.5 max-w-2xl">
+                      Sirf <strong>poori App / Website checkout</strong> (plan + slot + amount) par — OTP half-lead, MISA,
+                      membership claim, TeleCRM / enquiry par nahi. Meta <strong>APPROVED</strong> hone ke baad hi bhejta
+                      hai. Telecaller + manager ko pricing ke saath full detail.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="font-semibold">{waAlert.full_booking_template_preview.display_name}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                        waAlert.full_booking_template_status?.canSendTemplate
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {waAlert.full_booking_template_status?.metaStatus || 'NOT CREATED'}
+                    </span>
+                    <code className="text-[10px] bg-white border px-1 rounded">
+                      {waAlert.full_booking_template_preview.template_name}
+                    </code>
+                  </div>
+                  {waAlert.full_booking_template_preview.header_text ? (
+                    <div className="text-[11px] font-semibold text-gray-600">
+                      Header: {waAlert.full_booking_template_preview.header_text}
+                    </div>
+                  ) : null}
+                  <pre className="text-[11px] bg-white border rounded-md p-3 overflow-x-auto whitespace-pre-wrap text-gray-700 max-h-48">
+                    {waAlert.full_booking_template_preview.body_text}
+                  </pre>
+                  <button
+                    type="button"
+                    disabled={waBusy}
+                    onClick={() => void runWaAction('create-full-booking-template')}
+                    className="btn btn-secondary text-xs"
+                  >
+                    Create / push full-booking template (6161 + 00505)
+                  </button>
+                </div>
+              ) : null}
 
               <div className="rounded-lg border p-4 space-y-3">
                 <div className="text-sm font-semibold">Telecaller WhatsApp numbers</div>

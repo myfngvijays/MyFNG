@@ -1167,10 +1167,15 @@ async function checkTelecallerLeadWhatsApp(): Promise<HealthCheck> {
       getTelecallerNewLeadTemplateStatus,
       TELECALLER_NEW_LEAD_TEMPLATE,
     } = await import('@/lib/services/telecallerNewLeadWhatsApp');
+    const {
+      getTelecallerFullBookingTemplateStatus,
+      TELECALLER_FULL_BOOKING_TEMPLATE,
+    } = await import('@/lib/services/telecallerFullBookingWhatsApp');
 
-    const [settings, templateStatus] = await Promise.all([
+    const [settings, templateStatus, fullBookingStatus] = await Promise.all([
       getTelecallerNewLeadWhatsAppSettings(),
       getTelecallerNewLeadTemplateStatus(),
+      getTelecallerFullBookingTemplateStatus(),
     ]);
 
     if (!settings.enabled) {
@@ -1191,25 +1196,28 @@ async function checkTelecallerLeadWhatsApp(): Promise<HealthCheck> {
       };
     }
 
-    if (!templateStatus.canSendTemplate) {
+    if (!templateStatus.canSendTemplate || !fullBookingStatus.canSendTemplate) {
       const categoryNote =
         templateStatus.metaCategory && templateStatus.metaCategory !== 'UTILITY'
           ? ` Meta category is ${templateStatus.metaCategory} (need UTILITY).`
           : '';
+      const missingFull = !fullBookingStatus.canSendTemplate
+        ? ` App/Web booking template ${TELECALLER_FULL_BOOKING_TEMPLATE.template_name}=${fullBookingStatus.metaStatus || 'missing'}.`
+        : '';
       return {
         name: 'Telecaller Lead WhatsApp',
         category: 'Notifications',
         status: 'degraded',
         responseTime: Date.now() - start,
         message: `Enabled but template ${templateStatus.metaStatus || 'missing'}`,
-        reason: `Create/approve Meta UTILITY template ${TELECALLER_NEW_LEAD_TEMPLATE.template_name} before live alerts.${categoryNote}`,
+        reason: `Create/approve Meta UTILITY templates: ${TELECALLER_NEW_LEAD_TEMPLATE.template_name} (assign) and ${TELECALLER_FULL_BOOKING_TEMPLATE.template_name} (full booking).${missingFull}${categoryNote}`,
         quickFix: {
           label: 'Fix WhatsApp Alerts',
           action: 'internal-link',
           actionPayload: { url: '/dashboard/super_admin/telecaller-distribution' },
         },
         lastChecked: new Date().toISOString(),
-        details: { enabled: true, templateStatus },
+        details: { enabled: true, templateStatus, fullBookingStatus },
       };
     }
 
@@ -1218,15 +1226,19 @@ async function checkTelecallerLeadWhatsApp(): Promise<HealthCheck> {
       category: 'Notifications',
       status: 'healthy',
       responseTime: Date.now() - start,
-      message: 'New-lead WhatsApp alerts ready',
-      reason: 'Toggle ON and Meta template approved — sends with app push on assign.',
+      message: 'Lead + full-booking WhatsApp alerts ready',
+      reason: 'Toggle ON; assign + full App/Web booking templates approved on Meta.',
       quickFix: {
         label: 'WhatsApp Alerts',
         action: 'internal-link',
         actionPayload: { url: '/dashboard/super_admin/telecaller-distribution' },
       },
       lastChecked: new Date().toISOString(),
-      details: { enabled: true, template: TELECALLER_NEW_LEAD_TEMPLATE.template_name },
+      details: {
+        enabled: true,
+        assign_template: TELECALLER_NEW_LEAD_TEMPLATE.template_name,
+        full_booking_template: TELECALLER_FULL_BOOKING_TEMPLATE.template_name,
+      },
     };
   } catch (e: any) {
     return {

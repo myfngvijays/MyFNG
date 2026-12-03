@@ -197,6 +197,23 @@ export function applyReportDateRangeFilter<T extends { gte: (col: string, val: s
   return query.gte(column, range.start).lte(column, range.end);
 }
 
+/** Include rows created OR updated in range (reopened / membership claim on old leads). */
+export function applyReportDateRangeFilterCreatedOrUpdated<
+  T extends {
+    gte: (col: string, val: string) => T;
+    lte: (col: string, val: string) => T;
+    or: (filter: string) => T;
+  },
+>(query: T, preset?: string | null, customStart?: string | null, customEnd?: string | null): T {
+  if (!shouldApplyDateRangeFilter(preset)) return query;
+  const range = resolveReportDateRange(String(preset), customStart, customEnd);
+  const s = range.start;
+  const e = range.end;
+  return query.or(
+    `and(created_at.gte.${s},created_at.lte.${e}),and(updated_at.gte.${s},updated_at.lte.${e})`,
+  );
+}
+
 export function rowsToCsv(rows: Record<string, unknown>[], columns: Array<{ key: string; label: string }>) {
   const escape = (value: unknown) => {
     const s = String(value ?? '');

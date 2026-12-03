@@ -10,6 +10,7 @@ import {
 } from '@/lib/chatbot_v2/misaLeadSource';
 import type { LeadDistributionChannelId } from '@/lib/enquiry/leadChannels';
 import { notifyTelecallerNewLeadAssignedSafe } from '@/lib/notifications';
+import { isFullAppWebBookingPayload } from '@/lib/full-app-web-booking';
 import { addLeadTags, ensureTagIdsByNames, mergeLeadTagsFromLosers } from '@/lib/telecaller/crmLeadTagsApply';
 import {
   logLeadAssignActivity,
@@ -180,6 +181,20 @@ async function flagBookingForTelecaller(
     }
   }
 
+  const notifyTitle = input.isExistingLead
+    ? `New ${sourceName} booking — existing customer`
+    : `New ${sourceName} booking — call now`;
+  const notifyMessage = [
+    `${input.leadNumber}${customer ? ` · ${customer}` : ''}`,
+    input.bookingSummary || null,
+    'Call to confirm.',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  // Full App/Web checkout only — not OTP half-lead, MISA, membership claim, TeleCRM, etc.
+  const fullBooking = isFullAppWebBookingPayload(input.leadPayload);
+
   void notifyTelecallerNewLeadAssignedSafe({
     leadId: input.leadId,
     leadNumber: input.leadNumber,
@@ -187,17 +202,42 @@ async function flagBookingForTelecaller(
     previousTelecallerId: input.previousTelecallerId,
     assignedByName: 'Auto distribution',
     force: true,
-    title: input.isExistingLead
-      ? `New ${sourceName} booking — existing customer`
-      : `New ${sourceName} booking — call now`,
-    message: [
-      `${input.leadNumber}${customer ? ` · ${customer}` : ''}`,
-      input.bookingSummary || null,
-      'Call to confirm.',
-    ]
-      .filter(Boolean)
-      .join(' · '),
+    skipWhatsApp: fullBooking,
+    title: notifyTitle,
+    message: notifyMessage,
   });
+
+  if (input.telecallerId && fullBooking) {
+    void (async () => {
+      try {
+        const { notifyTelecallerTeamlead } = await import('@/lib/notifications');
+        await notifyTelecallerTeamlead({
+          telecallerId: input.telecallerId!,
+          leadId: input.leadId,
+          leadNumber: input.leadNumber,
+          type: 'LEAD_ASSIGNED',
+          title: notifyTitle,
+          message: notifyMessage,
+          priority: 'HIGH',
+          metadata: { kind: 'FULL_APP_WEB_BOOKING' },
+        });
+      } catch (err) {
+        console.warn('[booking-flag] manager push failed:', err);
+      }
+      try {
+        const { notifyFullBookingStaffWhatsAppSafe } = await import(
+          '@/lib/services/telecallerFullBookingWhatsApp'
+        );
+        await notifyFullBookingStaffWhatsAppSafe({
+          telecallerId: input.telecallerId!,
+          leadId: input.leadId,
+          leadPayload: input.leadPayload,
+        });
+      } catch (err) {
+        console.warn('[booking-flag] full booking staff WhatsApp failed:', err);
+      }
+    })();
+  }
 }
 
 export type LeadHistoryEntry = {

@@ -107,6 +107,7 @@ export function serviceDoneWorkshopChanged(
   if (!nextWs) return false;
   const prevWs = strId(prevLead?.workshop_id);
   const sentWs = strId(meta.service_done_api_workshop_id);
+  if (!sentWs && nextWs) return true;
   if (prevWs && prevWs !== nextWs) return true;
   if (sentWs && sentWs !== nextWs) return true;
   return false;

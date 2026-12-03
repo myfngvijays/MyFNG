@@ -88,26 +88,32 @@ async function createTemplateOnMeta(
     ? payload.example_values.map((value) => String(value || '').trim()).filter(Boolean)
     : [];
 
-  const components: Array<Record<string, unknown>> = [
-    {
-      type: 'BODY',
-      text: payload.body_text,
-      ...(exampleValues.length > 0
-        ? {
-            example: {
-              body_text: [exampleValues],
-            },
-          }
-        : {}),
-    },
-  ];
-
-  // FOOTER / BUTTONS from meta (footer = small gray line under body in WhatsApp)
   const metaComponents = Array.isArray(payload.meta?.meta_components)
     ? (payload.meta?.meta_components as Array<Record<string, unknown>>)
     : null;
+  const hasStructuredHeader = Boolean(
+    metaComponents?.some((c) => String(c?.type || '').toUpperCase() === 'HEADER'),
+  );
+
+  const components: Array<Record<string, unknown>> = hasStructuredHeader
+    ? [...(metaComponents || [])]
+    : [
+        {
+          type: 'BODY',
+          text: payload.body_text,
+          ...(exampleValues.length > 0
+            ? {
+                example: {
+                  body_text: [exampleValues],
+                },
+              }
+            : {}),
+        },
+      ];
+
+  // FOOTER / BUTTONS from meta (footer = small gray line under body in WhatsApp)
   const footerFromMeta = String(payload.meta?.footer || '').trim().slice(0, 60);
-  if (metaComponents?.length) {
+  if (metaComponents?.length && !hasStructuredHeader) {
     const footerComp = metaComponents.find(
       (c) => String(c?.type || '').toUpperCase() === 'FOOTER',
     );
@@ -120,7 +126,7 @@ async function createTemplateOnMeta(
       (c) => String(c?.type || '').toUpperCase() === 'BUTTONS',
     );
     if (buttonsComp) components.push(buttonsComp);
-  } else if (footerFromMeta) {
+  } else if (footerFromMeta && !hasStructuredHeader) {
     components.push({ type: 'FOOTER', text: footerFromMeta });
   } else if (payload.meta?.cta && typeof payload.meta.cta === 'object') {
     const cta = payload.meta.cta as { type?: string; text?: string; url?: string };

@@ -1550,19 +1550,32 @@ export default function TelecallerLeadDetailScreen({
     activityTouchedRef.current = true;
     statusSaveRequestedRef.current = true;
     userEditedRef.current = true;
+    const couponMeta =
+      lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
+    const enteringDone = opt.id === 'SERVICE_DONE' && activityData.result !== 'SERVICE_DONE';
+    const priorYmd = enteringDone ? resolveCanonicalServiceDoneYmd(couponMeta) : '';
+    const autoRestore = enteringDone && Boolean(priorYmd) && !editForm.repeat_customer;
     setActivityData((prev) => ({
       ...prev,
       result: opt.id,
-      serviceDate:
-        opt.id === 'SERVICE_DONE' && prev.result !== 'SERVICE_DONE' ? '' : prev.serviceDate,
-      lastServiceDate:
-        opt.id === 'SERVICE_DONE' && prev.result !== 'SERVICE_DONE'
-          ? prev.serviceDate ||
-            deriveLastServiceDoneYmd(
-              lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {},
-              '',
-            )
-          : prev.lastServiceDate,
+      ...(enteringDone
+        ? autoRestore
+          ? {
+              serviceDoneMode: 'restore' as const,
+              serviceDate: priorYmd,
+              lastServiceDate:
+                deriveLastServiceDoneYmd(couponMeta, priorYmd) || priorYmd,
+            }
+          : {
+              serviceDate: '',
+              serviceDoneMode: '' as const,
+              lastServiceDate:
+                prev.serviceDate ||
+                deriveLastServiceDoneYmd(couponMeta, ''),
+            }
+        : {
+            serviceDate: prev.serviceDate,
+          }),
       lostReason: opt.id === 'LOST' ? lostReason : '',
       otherReason: opt.id === 'OTHER' ? otherReason : '',
     }));
@@ -3917,11 +3930,11 @@ export default function TelecallerLeadDetailScreen({
                       }}
                     >
                       <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>
-                        Not repeated — purana Service Done restore
+                        Repeat nahi — WhatsApp / dubara Fresh, pehli service date
                         {canonical ? ` (${canonical})` : ''}
                       </Text>
                       <Text style={{ fontSize: 10, color: '#475569', marginTop: 2 }}>
-                        autocare pe dubara hit nahi {activityData.serviceDoneMode === 'restore' ? '✓' : ''}
+                        Purani date — Repeat tick mat karo {activityData.serviceDoneMode === 'restore' ? '✓' : ''}
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity

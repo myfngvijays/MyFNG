@@ -11,6 +11,11 @@ import {
   sendTelecallerNewLeadTemplateMessage,
   syncTelecallerNewLeadTemplate,
 } from '@/lib/services/telecallerNewLeadWhatsApp';
+import {
+  TELECALLER_FULL_BOOKING_TEMPLATE,
+  createTelecallerFullBookingTemplate,
+  getTelecallerFullBookingTemplateStatus,
+} from '@/lib/services/telecallerFullBookingWhatsApp';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -44,9 +49,10 @@ export async function GET() {
     const auth = await assertSuperAdmin();
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const [settings, templateStatus] = await Promise.all([
+    const [settings, templateStatus, fullBookingStatus] = await Promise.all([
       getTelecallerNewLeadWhatsAppSettings(),
       getTelecallerNewLeadTemplateStatus(),
+      getTelecallerFullBookingTemplateStatus(),
     ]);
 
     return NextResponse.json({
@@ -54,6 +60,8 @@ export async function GET() {
       settings,
       template_status: templateStatus,
       template_preview: TELECALLER_NEW_LEAD_TEMPLATE,
+      full_booking_template_status: fullBookingStatus,
+      full_booking_template_preview: TELECALLER_FULL_BOOKING_TEMPLATE,
     });
   } catch (error: unknown) {
     return NextResponse.json(
@@ -100,6 +108,20 @@ export async function POST(request: NextRequest) {
       const result = await syncTelecallerNewLeadTemplate(auth.userId);
       const templateStatus = await getTelecallerNewLeadTemplateStatus();
       return NextResponse.json({ success: true, ...result, template_status: templateStatus });
+    }
+
+    if (action === 'create-full-booking-template') {
+      const result = await createTelecallerFullBookingTemplate(auth.userId);
+      const fullBookingStatus = await getTelecallerFullBookingTemplateStatus();
+      const wabaResults = (result as { wabaResults?: unknown }).wabaResults;
+      const message = String((result as { message?: string }).message || 'Full booking template pushed to Meta');
+      return NextResponse.json({
+        success: true,
+        message,
+        meta: result,
+        waba_results: wabaResults,
+        full_booking_template_status: fullBookingStatus,
+      });
     }
 
     if (action === 'test-send') {

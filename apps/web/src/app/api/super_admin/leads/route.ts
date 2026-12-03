@@ -9,7 +9,7 @@ import { getPostBookingMembershipConfig } from '@/lib/post-booking-membership-co
 import { enrichServiceLeadPricingForAdmin } from '@/lib/post-booking-membership-offer';
 import { exportServiceLeadsCsv } from '@/lib/admin-exports';
 import { attachRepeatCustomerFlags } from '@/lib/crm/repeatCustomer';
-import { applyReportDateRangeFilter } from '@/lib/report-date-range';
+import { applyReportDateRangeFilterCreatedOrUpdated } from '@/lib/report-date-range';
 import { PANEL_ACCESS_ROLES } from '@/lib/super-admin-auth';
 import { NextRequest, NextResponse } from 'next/server';
 
@@ -151,7 +151,7 @@ export async function GET(request: NextRequest) {
     }
 
     const applyCommonFilters = (q: any) => {
-      let next = applyReportDateRangeFilter(q, 'created_at', preset, start, end);
+      let next = applyReportDateRangeFilterCreatedOrUpdated(q, preset, start, end);
       if (status && status !== 'ALL') next = next.eq('status', status);
       if (search) {
         next = next.or(
@@ -211,6 +211,7 @@ export async function GET(request: NextRequest) {
           let q = supabaseAdmin
             .from('service_leads')
             .select(opts.select)
+            .order('updated_at', { ascending: false })
             .order('created_at', { ascending: false })
             .range(from, to);
           if (opts.withDeletedAtFilter) q = q.is('deleted_at', null);

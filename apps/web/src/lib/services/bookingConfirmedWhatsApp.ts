@@ -1,4 +1,7 @@
 import { resolveBookingServiceLabel } from '@/lib/booking-wallet-apply';
+import { isFullAppWebBookingPayload } from '@/lib/full-app-web-booking';
+
+export { isFullAppWebBookingPayload as isFullCustomerServiceBookingPayload };
 import { sendAutomationWhatsApp } from '@/lib/services/whatsappAutomation';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 
@@ -281,27 +284,36 @@ export async function resolveMyfngWorkshopName(lead: BookingConfirmedLead): Prom
   return 'MyFNG';
 }
 
-/** One confirmation per lead. Status toggled back to Booking confirmed must not text the customer again. */
+/** Dedupe per booking attempt (slot + car), not per lead row — WhatsApp enquiry → full app/web rebook can still confirm. */
+export function bookingConfirmedWhatsAppFingerprint(lead: BookingConfirmedLead): string {
+  const phone = String(lead.customer_phone || '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  const reg = String(lead.vehicle_number || '').trim().toUpperCase();
+  const slotKey = lead.preferred_slot_start
+    ? new Date(lead.preferred_slot_start).toISOString().slice(0, 16)
+    : [lead.preferred_date, lead.preferred_time_slot].map((v) => String(v || '').trim()).filter(Boolean).join(' ');
+  return [phone, reg, slotKey].filter(Boolean).join('|');
+}
+
 async function bookingConfirmedAlreadySent(lead: BookingConfirmedLead): Promise<boolean> {
+  const fingerprint = bookingConfirmedWhatsAppFingerprint(lead);
   const leadId = String(lead.id || '').trim();
-  const leadNumber = String(lead.lead_number || '').trim();
-  if (!leadId && !leadNumber) return false;
+  if (!leadId) return false;
   const { supabaseAdmin } = getSupabaseAdmin();
   if (!supabaseAdmin) return false;
-  const parts = [
-    leadId ? `payload->>lead_id.eq.${leadId}` : '',
-    leadNumber ? `payload->>lead_number.eq.${leadNumber}` : '',
-  ].filter(Boolean);
   const { data, error } = await supabaseAdmin
     .from('whatsapp_trigger_logs')
-    .select('id')
+    .select('id, payload')
     .eq('trigger_key', 'booking_confirmed')
     .eq('delivery_status', 'SENT')
-    .or(parts.join(','))
-    .limit(1)
-    .maybeSingle();
-  if (error) return false;
-  return Boolean(data?.id);
+    .filter('payload->>lead_id', 'eq', leadId)
+    .order('created_at', { ascending: false })
+    .limit(12);
+  if (error || !data?.length) return false;
+  return (data as Array<{ payload?: { booking_fingerprint?: string } }>).some(
+    (row) => String(row.payload?.booking_fingerprint || '') === fingerprint,
+  );
 }
 
 export async function notifyBookingConfirmedWhatsApp(input: {
@@ -344,6 +356,7 @@ export async function notifyBookingConfirmedWhatsApp(input: {
   const when = formatPickupDatetime(input.lead);
   const workshop = await resolveMyfngWorkshopName(input.lead);
   const templateParams = [base[0], base[1], base[2], base[3], when, workshop];
+  const bookingFingerprint = bookingConfirmedWhatsAppFingerprint(input.lead);
 
   return sendAutomationWhatsApp({
     triggerKey: 'booking_confirmed',
@@ -357,6 +370,7 @@ export async function notifyBookingConfirmedWhatsApp(input: {
       lead_number: input.lead.lead_number || null,
       service_label: serviceLabel,
       pickup_or_visit: isPickup ? 'pickup' : 'visit',
+      booking_fingerprint: bookingFingerprint,
       templateParams,
     },
   });

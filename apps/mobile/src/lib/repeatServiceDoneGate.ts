@@ -1,10 +1,10 @@
-import { resolveCanonicalServiceDoneYmd } from './serviceVisits';
+import { dayYmd, resolveCanonicalServiceDoneYmd } from './serviceVisits';
 
 export const REPEAT_REQUIRED_FOR_SERVICE_DONE =
   'Repeat customer — pehle "Repeat" mark karein, phir nayi service date select karke Service Done save karein.';
 
 export const SERVICE_DONE_MODE_REQUIRED =
-  'Pehle service ho chuki hai — "Purana Service Done restore" ya "Nayi service (Repeat)" select karein.';
+  'Pehle service ho chuki hai — purani date restore karein, ya nayi service ke liye Repeat + nayi date.';
 
 export function isServiceDoneResult(value: unknown): boolean {
   const v = String(value || '').trim().toUpperCase();
@@ -80,11 +80,28 @@ export function repeatServiceDoneBlocked(
     leadNeedsServiceDoneModeChoice(prevMeta, phoneSuggestsRepeat) && !stayingServiceDone;
   if (needsChoice && !mode) return SERVICE_DONE_MODE_REQUIRED;
 
+  if (stayingServiceDone && mode !== 'new_visit') return null;
+
   if (formRepeat || truthyRepeat(nextMeta.repeat_customer)) return null;
-  const merged = { ...prevMeta, ...nextMeta };
-  if (leadHasPriorServiceOnRecord(merged) || leadHasPriorServiceOnRecord(prevMeta)) {
-    return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+
+  const priorYmd = resolveCanonicalServiceDoneYmd(prevMeta);
+  const nextYmd = dayYmd(nextMeta.service_done_at);
+
+  if (mode === 'new_visit') return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+
+  if (priorYmd && nextYmd && priorYmd === nextYmd) return null;
+
+  const priorOnThisLead = leadHasPriorServiceOnRecord(prevMeta);
+  if (!wasAlreadyServiceDone && priorOnThisLead) {
+    if (nextYmd && priorYmd && nextYmd !== priorYmd) return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+    return null;
   }
-  if (phoneSuggestsRepeat && !formRepeat) return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+
+  if (phoneSuggestsRepeat && !priorOnThisLead) {
+    if (mode === 'new_visit') return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+    if (nextYmd && (!priorYmd || nextYmd !== priorYmd)) return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+    return null;
+  }
+
   return null;
 }

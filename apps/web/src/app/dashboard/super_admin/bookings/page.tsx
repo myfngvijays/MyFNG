@@ -2530,11 +2530,20 @@ function SuperAdminBookingsPage() {
           leadMatchesChartBucket(lead, chartDrill.dimension, chartDrill.key, baseFilteredServiceLeads),
         )
       : baseFilteredServiceLeads;
-    const activityTime = (lead: { created_at?: string | null; coupon_meta?: any }) => {
+    const activityTime = (lead: {
+      created_at?: string | null;
+      updated_at?: string | null;
+      coupon_meta?: any;
+    }) => {
       const meta = lead.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
       const created = new Date(lead.created_at || 0).getTime();
+      const updated = new Date(lead.updated_at || 0).getTime();
       const fresh = new Date(meta.refreshed_at || meta.last_call_at || 0).getTime();
-      return Math.max(created, Number.isFinite(fresh) ? fresh : 0);
+      return Math.max(
+        created,
+        updated,
+        Number.isFinite(fresh) ? fresh : 0,
+      );
     };
     const sorted = [...rows].sort((a, b) => {
       const da = activityTime(a);

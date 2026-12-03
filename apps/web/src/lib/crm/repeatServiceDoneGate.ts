@@ -3,13 +3,13 @@ import {
   leadRowForServiceDoneCheck,
   serviceDoneRequiredFieldsMessage,
 } from '@/lib/crm/serviceDoneRequiredFields';
-import { resolveCanonicalServiceDoneYmd } from '@/lib/crm/serviceVisits';
+import { dayYmd, resolveCanonicalServiceDoneYmd } from '@/lib/crm/serviceVisits';
 
 export const REPEAT_REQUIRED_FOR_SERVICE_DONE =
   'Repeat customer — pehle "Repeat" mark karein, phir nayi service date select karke Service Done save karein.';
 
 export const SERVICE_DONE_MODE_REQUIRED =
-  'Pehle service ho chuki hai — "Purana Service Done restore" ya "Nayi service (Repeat)" select karein.';
+  'Pehle service ho chuki hai — purani date restore karein, ya nayi service ke liye Repeat + nayi date.';
 
 export const RECONFIRM_NO_PRIOR_DATE =
   'Purani service date nahi mili — nayi service ke liye Repeat + date use karein.';
@@ -87,12 +87,35 @@ export function repeatRequiredBeforeServiceDone(input: GateInput): boolean {
   }
   if (importedRepeatChecked({ ...input.lead, coupon_meta: input.nextMeta })) return false;
 
-  const merged = {
-    ...(input.prevMeta && typeof input.prevMeta === 'object' ? input.prevMeta : {}),
-    ...input.nextMeta,
-  };
-  if (leadHasPriorServiceOnRecord(merged) || leadHasPriorServiceOnRecord(input.prevMeta)) return true;
-  if (input.phoneSuggestsRepeat) return true;
+  const mode = String(input.serviceDoneMode || '').trim();
+  const wasAlreadyServiceDone = isServiceDoneResult(input.prevMeta?.last_call_result);
+  const stayingServiceDone =
+    wasAlreadyServiceDone && isServiceDoneResult(input.nextMeta.last_call_result);
+  // Same visit: workshop / packages fix or autocare resend — not a new repeat visit.
+  if (stayingServiceDone && mode !== 'new_visit') return false;
+
+  const priorYmd = resolveCanonicalServiceDoneYmd(input.prevMeta);
+  const nextYmd = dayYmd(input.nextMeta.service_done_at);
+
+  // Sachcha repeat → nayi visit + Repeat checkbox
+  if (mode === 'new_visit') return true;
+
+  // WhatsApp / dubara Fresh: pehle wali service date — Repeat nahi
+  if (priorYmd && nextYmd && priorYmd === nextYmd) return false;
+
+  const priorOnThisLead = leadHasPriorServiceOnRecord(input.prevMeta);
+  if (!wasAlreadyServiceDone && priorOnThisLead) {
+    if (nextYmd && priorYmd && nextYmd !== priorYmd) return true;
+    return false;
+  }
+
+  // Pehle kisi aur lead par service — nayi date bina Repeat ke block
+  if (input.phoneSuggestsRepeat && !priorOnThisLead) {
+    if (mode === 'new_visit') return true;
+    if (nextYmd && (!priorYmd || nextYmd !== priorYmd)) return true;
+    return false;
+  }
+
   return false;
 }
 

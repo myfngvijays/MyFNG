@@ -262,6 +262,7 @@ export async function createAuthenticatedServiceBooking(
     discount_amount: totalDiscount,
     coupon_meta: couponMeta,
     status: lead.status || 'NEW',
+    is_incomplete: false,
     created_from: lead.created_from || 'MOBILE_APP',
     meta: (() => {
       const nextMeta = mergeLeadMetaWithUtm(

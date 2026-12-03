@@ -404,30 +404,30 @@ export async function sendTelecallerNewLeadTemplateMessage(
 }
 
 /**
- * Best-effort WhatsApp alert when a lead is assigned to a telecaller.
- * Respects admin toggle + Meta template approval. Never throws.
+ * WhatsApp to any staff user (telecaller or manager) — uses `users_login.phone`.
+ * Respects Telecaller Distribution → WhatsApp Alerts toggle + Meta template.
  */
-export async function notifyTelecallerNewLeadWhatsAppSafe(params: {
-  leadId?: string | null;
+export async function notifyStaffLeadAssignedWhatsAppSafe(params: {
+  recipientUserId: string;
+  leadId: string;
   leadNumber?: string | null;
-  telecallerId?: string | null;
 }): Promise<{ sent: boolean; skipped?: boolean; reason?: string }> {
   try {
     const settings = await getTelecallerNewLeadWhatsAppSettings();
     if (!settings.enabled) return { sent: false, skipped: true, reason: 'disabled' };
 
-    const telecallerId = String(params.telecallerId || '').trim();
+    const recipientUserId = String(params.recipientUserId || '').trim();
     const leadId = String(params.leadId || '').trim();
-    if (!telecallerId || !leadId) return { sent: false, skipped: true, reason: 'missing_ids' };
+    if (!recipientUserId || !leadId) return { sent: false, skipped: true, reason: 'missing_ids' };
 
     const { supabaseAdmin } = getSupabaseAdmin();
     if (!supabaseAdmin) return { sent: false, skipped: true, reason: 'no_admin' };
 
-    const [{ data: telecaller }, { data: lead }] = await Promise.all([
+    const [{ data: recipient }, { data: lead }] = await Promise.all([
       supabaseAdmin
         .from('users_login')
         .select('id, full_name, phone')
-        .eq('id', telecallerId)
+        .eq('id', recipientUserId)
         .maybeSingle(),
       supabaseAdmin
         .from('service_leads')
@@ -436,11 +436,11 @@ export async function notifyTelecallerNewLeadWhatsAppSafe(params: {
         .maybeSingle(),
     ]);
 
-    const phone = String(telecaller?.phone || '').trim();
-    if (!phone) return { sent: false, skipped: true, reason: 'telecaller_no_phone' };
+    const phone = String(recipient?.phone || '').trim();
+    if (!phone) return { sent: false, skipped: true, reason: 'staff_no_phone' };
 
     const templateParams = buildTelecallerNewLeadTemplateParams({
-      telecallerName: String(telecaller?.full_name || 'Telecaller').trim() || 'Telecaller',
+      telecallerName: String(recipient?.full_name || 'Team').trim() || 'Team',
       leadNumber: String(params.leadNumber || lead?.lead_number || leadId).trim(),
       customerName: String(lead?.customer_name || 'Customer').trim() || 'Customer',
       customerPhone: String(lead?.customer_phone || '-').trim() || '-',
@@ -448,12 +448,31 @@ export async function notifyTelecallerNewLeadWhatsAppSafe(params: {
 
     const result = await sendTelecallerNewLeadTemplateMessage(phone, templateParams);
     if (!result.success) {
-      console.warn('[notifyTelecallerNewLeadWhatsAppSafe]', result.error);
+      console.warn('[notifyStaffLeadAssignedWhatsAppSafe]', result.error);
       return { sent: false, reason: result.error || 'send_failed' };
     }
     return { sent: true };
   } catch (err) {
-    console.warn('[notifyTelecallerNewLeadWhatsAppSafe] failed (non-blocking):', err);
+    console.warn('[notifyStaffLeadAssignedWhatsAppSafe] failed (non-blocking):', err);
     return { sent: false, reason: err instanceof Error ? err.message : 'error' };
   }
+}
+
+/**
+ * Best-effort WhatsApp alert when a lead is assigned to a telecaller.
+ * Respects admin toggle + Meta template approval. Never throws.
+ */
+export async function notifyTelecallerNewLeadWhatsAppSafe(params: {
+  leadId?: string | null;
+  leadNumber?: string | null;
+  telecallerId?: string | null;
+}): Promise<{ sent: boolean; skipped?: boolean; reason?: string }> {
+  const telecallerId = String(params.telecallerId || '').trim();
+  const leadId = String(params.leadId || '').trim();
+  if (!telecallerId || !leadId) return { sent: false, skipped: true, reason: 'missing_ids' };
+  return notifyStaffLeadAssignedWhatsAppSafe({
+    recipientUserId: telecallerId,
+    leadId,
+    leadNumber: params.leadNumber,
+  });
 }

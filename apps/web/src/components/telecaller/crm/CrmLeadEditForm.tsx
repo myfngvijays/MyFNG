@@ -1613,18 +1613,27 @@ export default function CrmLeadEditForm({
     const enteringDone =
       isServiceDoneActivity(id) && !isServiceDoneActivity(prev.activity_result);
     const meta = lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
+    const priorYmd = resolveCanonicalServiceDoneYmd(meta as Record<string, any>);
+    const autoRestore = Boolean(priorYmd) && !prev.repeat_customer;
     return {
       ...prev,
       activity_result: id,
       ...(enteringDone
-        ? {
-            service_done_date: '',
-            service_done_mode: '' as const,
-            last_service_done_date:
-              prev.service_done_date ||
-              deriveLastServiceDoneYmd(meta, '') ||
-              deriveLastServiceDoneYmd(meta, prev.service_done_date),
-          }
+        ? autoRestore
+          ? {
+              service_done_mode: 'restore' as const,
+              service_done_date: priorYmd,
+              last_service_done_date:
+                deriveLastServiceDoneYmd(meta as Record<string, any>, priorYmd) || priorYmd,
+            }
+          : {
+              service_done_date: '',
+              service_done_mode: '' as const,
+              last_service_done_date:
+                prev.service_done_date ||
+                deriveLastServiceDoneYmd(meta, '') ||
+                deriveLastServiceDoneYmd(meta, prev.service_done_date),
+            }
         : {}),
     };
   };
@@ -2156,11 +2165,11 @@ export default function CrmLeadEditForm({
             onChange={() => setServiceDoneMode('restore')}
           />
           <span>
-            <span className="font-bold text-slate-900">Not repeated</span> — purana Service Done restore
+            <span className="font-bold text-slate-900">Repeat nahi</span> — WhatsApp / dubara Fresh, pehli service date
             {canonicalPriorService ? (
               <span className="font-semibold tabular-nums text-slate-700"> ({canonicalPriorService})</span>
             ) : null}
-            <span className="block text-[10px] font-medium text-slate-600">myfngautocare pe dubara hit nahi</span>
+            <span className="block text-[10px] font-medium text-slate-600">Purani date select — Repeat tick mat karo</span>
           </span>
         </label>
         <label

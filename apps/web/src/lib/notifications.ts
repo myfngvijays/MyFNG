@@ -179,7 +179,7 @@ export async function createBulkNotifications(notifications: CreateNotificationP
   }
 }
 
-async function getTelecallerTeamleadsForTelecaller(telecallerId: string) {
+export async function getTelecallerTeamleadsForTelecaller(telecallerId: string) {
   const { supabaseAdmin } = getSupabaseAdmin();
   if (!supabaseAdmin) return [];
 
@@ -457,6 +457,8 @@ export async function notifyTelecallerNewLeadAssignedSafe(params: {
   message?: string;
   /** Send even when the same telecaller already owns the lead (customer booked again). */
   force?: boolean;
+  /** Full App/Web booking uses a richer WhatsApp template — skip generic lead-assign WA. */
+  skipWhatsApp?: boolean;
 }) {
   const leadId = String(params.leadId || '').trim();
   const telecallerId = String(params.telecallerId || '').trim();
@@ -501,13 +503,15 @@ export async function notifyTelecallerNewLeadAssignedSafe(params: {
     console.warn('[notifyTelecallerNewLeadAssignedSafe] failed (non-blocking):', err);
   }
 
-  try {
-    const { notifyTelecallerNewLeadWhatsAppSafe } = await import(
-      '@/lib/services/telecallerNewLeadWhatsApp'
-    );
-    void notifyTelecallerNewLeadWhatsAppSafe({ leadId, leadNumber, telecallerId });
-  } catch (err) {
-    console.warn('[notifyTelecallerNewLeadAssignedSafe] WhatsApp hook failed (non-blocking):', err);
+  if (!params.skipWhatsApp) {
+    try {
+      const { notifyTelecallerNewLeadWhatsAppSafe } = await import(
+        '@/lib/services/telecallerNewLeadWhatsApp'
+      );
+      void notifyTelecallerNewLeadWhatsAppSafe({ leadId, leadNumber, telecallerId });
+    } catch (err) {
+      console.warn('[notifyTelecallerNewLeadAssignedSafe] WhatsApp hook failed (non-blocking):', err);
+    }
   }
 
   // Agent-first click-to-call when Auto-dial Fresh is enabled (telecaller rings first).
