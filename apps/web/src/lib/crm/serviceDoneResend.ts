@@ -1,7 +1,10 @@
 import 'server-only';
+import { normalizeCrmResult } from '@/lib/crm/apiTemplateShared';
 import { isServiceDoneReconfirmOnly } from '@/lib/crm/repeatServiceDoneGate';
 import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
 import { dayYmd } from '@/lib/crm/serviceVisits';
+
+export { normalizeCrmResult };
 
 function str(v: unknown) {
   return String(v ?? '').trim();
@@ -10,11 +13,6 @@ function str(v: unknown) {
 function phone10(v: unknown) {
   const d = String(v || '').replace(/\D/g, '');
   return d.length > 10 ? d.slice(-10) : d;
-}
-
-export function normalizeCrmResult(value: unknown): string {
-  const v = String(value || '').trim().toUpperCase();
-  return v === 'COMPLETED' ? 'SERVICE_DONE' : v;
 }
 
 export function serviceDoneVisitKey(meta: Record<string, any>): string {

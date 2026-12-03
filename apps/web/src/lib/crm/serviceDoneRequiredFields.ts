@@ -2,7 +2,7 @@ import {
   isServiceDoneReconfirmOnly,
   isServiceDoneResult,
 } from '@/lib/crm/repeatServiceDoneGate';
-import { normalizeCrmResult } from '@/lib/crm/serviceDoneResend';
+import { normalizeCrmResult } from '@/lib/crm/apiTemplateShared';
 
 function str(v: unknown) {
   return String(v ?? '').trim();

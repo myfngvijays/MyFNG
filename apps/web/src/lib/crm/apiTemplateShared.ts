@@ -1,5 +1,10 @@
 /** Client-safe bits of CRM API Templates (labels, triggers, variable catalog). */
 
+export function normalizeCrmResult(value: unknown): string {
+  const v = String(value || '').trim().toUpperCase();
+  return v === 'COMPLETED' ? 'SERVICE_DONE' : v;
+}
+
 export const CRM_RESULT_LABELS: Record<string, string> = {
   FRESH: 'Fresh',
   RINGING: 'Ringing',

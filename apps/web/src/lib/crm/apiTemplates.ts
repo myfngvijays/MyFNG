@@ -8,7 +8,7 @@ import {
   workshopBillAwaitingFields,
 } from '@/lib/crm/serviceDoneResend';
 import { dayYmd } from '@/lib/crm/serviceVisits';
-import { CRM_RESULT_LABELS } from '@/lib/crm/apiTemplateShared';
+import { CRM_RESULT_LABELS, normalizeCrmResult } from '@/lib/crm/apiTemplateShared';
 
 /**
  * CRM API Templates — TeleCRM-style outbound webhooks managed from the admin / manager panel
@@ -63,10 +63,7 @@ async function stampServiceDoneVisitKey(db: any, leadId: string, visitKey: strin
   }
 }
 
-export function normalizeCrmResult(value: unknown): string {
-  const v = String(value || '').trim().toUpperCase();
-  return v === 'COMPLETED' ? 'SERVICE_DONE' : v;
-}
+export { normalizeCrmResult };
 
 function str(v: unknown) {
   return String(v ?? '').trim();
