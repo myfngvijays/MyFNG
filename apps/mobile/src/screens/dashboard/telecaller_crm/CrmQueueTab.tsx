@@ -263,6 +263,9 @@ export default function CrmQueueTab({
     [],
   );
   const [bulkTcId, setBulkTcId] = useState('');
+  const [bulkCrmStatus, setBulkCrmStatus] = useState('');
+  const [crmStatuses, setCrmStatuses] = useState<Array<{ code: string; name: string }>>([]);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkWaOpen, setBulkWaOpen] = useState(false);
   const [bulkWaText, setBulkWaText] = useState('');
@@ -504,6 +507,36 @@ export default function CrmQueueTab({
     })();
   }, [managerOps]);
 
+  useEffect(() => {
+    if (!managerOps) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await apiFetch<any>('/api/lead-manager/statuses');
+        if (cancelled) return;
+        const rows = Array.isArray(data?.statuses) ? data.statuses : [];
+        setCrmStatuses(
+          rows
+            .filter((r: any) => r?.is_active !== false && String(r?.code || '').trim())
+            .map((r: any) => ({
+              code: String(r.code).toUpperCase(),
+              name: String(r.name || r.code),
+            })),
+        );
+      } catch {
+        setCrmStatuses([
+          { code: 'FRESH', name: 'Fresh' },
+          { code: 'INTERESTED', name: 'Interested' },
+          { code: 'CALLBACK', name: 'Follow-up' },
+          { code: 'RINGING', name: 'Ringing' },
+        ]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [managerOps]);
+
   const toggleSelect = (id: string) => {
     if (!managerOps) return;
     setSelectedIds((prev) => {
@@ -516,8 +549,8 @@ export default function CrmQueueTab({
 
   const runBulkAssign = async (clear = false) => {
     if (!managerOps || selectedIds.size === 0) return;
-    if (!clear && !bulkTcId) {
-      Alert.alert('Pick telecaller');
+    if (!clear && !bulkTcId && !bulkCrmStatus) {
+      Alert.alert('Pick lead status and/or telecaller');
       return;
     }
     setBulkBusy(true);
@@ -527,12 +560,15 @@ export default function CrmQueueTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           lead_ids: Array.from(selectedIds),
-          telecaller_id: clear ? undefined : bulkTcId,
+          telecaller_id: clear ? undefined : bulkTcId || undefined,
           clear,
+          crm_status: bulkCrmStatus || undefined,
         }),
       });
       Alert.alert('Done', data?.message || 'Updated');
       setSelectedIds(new Set());
+      setBulkCrmStatus('');
+      setBulkEditOpen(false);
       setRefreshing(true);
       await load();
     } catch (e: any) {
@@ -1468,6 +1504,13 @@ export default function CrmQueueTab({
                 </ScrollView>
                 <View style={styles.bulkActions}>
                   <TouchableOpacity
+                    style={[styles.bulkBtn, styles.bulkBtnOutline]}
+                    disabled={bulkBusy}
+                    onPress={() => setBulkEditOpen(true)}
+                  >
+                    <Text style={styles.bulkBtnOutlineText}>Bulk edit</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
                     style={styles.bulkBtn}
                     disabled={bulkBusy}
                     onPress={() => void runBulkAssign(false)}
@@ -1912,6 +1955,82 @@ export default function CrmQueueTab({
                 ))
               )}
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={bulkEditOpen} transparent animationType="slide" onRequestClose={() => setBulkEditOpen(false)}>
+        <View style={styles.overlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setBulkEditOpen(false)} />
+          <View style={styles.sheet}>
+            <View style={styles.sheetHead}>
+              <Text style={styles.sheetTitle}>Bulk edit · {selectedIds.size}</Text>
+              <TouchableOpacity style={styles.closeBtn} onPress={() => setBulkEditOpen(false)}>
+                <Ionicons name="close" size={18} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.meta}>Status and/or telecaller — full history stays on the lead</Text>
+            <Text style={[styles.meta, { marginTop: 8, fontWeight: '700', color: COLORS.gray[800] }]}>
+              Update lead status
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+              <TouchableOpacity
+                style={[styles.bulkChip, !bulkCrmStatus && styles.bulkChipOn]}
+                onPress={() => setBulkCrmStatus('')}
+              >
+                <Text style={[styles.bulkChipText, !bulkCrmStatus && styles.bulkChipTextOn]}>Keep current</Text>
+              </TouchableOpacity>
+              {crmStatuses.map((s) => (
+                <TouchableOpacity
+                  key={s.code}
+                  style={[styles.bulkChip, bulkCrmStatus === s.code && styles.bulkChipOn]}
+                  onPress={() => setBulkCrmStatus(s.code)}
+                >
+                  <Text style={[styles.bulkChipText, bulkCrmStatus === s.code && styles.bulkChipTextOn]}>
+                    {s.name}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <Text style={[styles.meta, { marginTop: 12, fontWeight: '700', color: COLORS.gray[800] }]}>
+              Re/assign telecaller
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+              <TouchableOpacity
+                style={[styles.bulkChip, !bulkTcId && styles.bulkChipOn]}
+                onPress={() => setBulkTcId('')}
+              >
+                <Text style={[styles.bulkChipText, !bulkTcId && styles.bulkChipTextOn]}>Keep current</Text>
+              </TouchableOpacity>
+              {telecallers.map((t) => (
+                <TouchableOpacity
+                  key={t.id}
+                  style={[styles.bulkChip, bulkTcId === t.id && styles.bulkChipOn]}
+                  onPress={() => setBulkTcId(t.id)}
+                >
+                  <Text style={[styles.bulkChipText, bulkTcId === t.id && styles.bulkChipTextOn]}>
+                    {t.full_name || t.id.slice(0, 6)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <TouchableOpacity
+              style={[
+                styles.bulkBtn,
+                {
+                  marginTop: 16,
+                  backgroundColor: '#6D28D9',
+                  alignItems: 'center',
+                  opacity: bulkBusy || (!bulkCrmStatus && !bulkTcId) ? 0.5 : 1,
+                },
+              ]}
+              disabled={bulkBusy || (!bulkCrmStatus && !bulkTcId)}
+              onPress={() => void runBulkAssign(false)}
+            >
+              <Text style={styles.bulkBtnText}>
+                {bulkBusy ? 'Updating…' : `Proceed with ${selectedIds.size} leads`}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

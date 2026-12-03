@@ -149,7 +149,7 @@ export async function logLeadAssignActivity(
   const to = String(input.toName || '').trim() || 'Telecaller';
   const from = String(input.fromName || '').trim();
   const summary = from
-    ? `Lead reassigned from ${from} → ${to}`
+    ? `Lead reassigned to ${to}`
     : `Lead assigned to ${to}${input.mode === 'AUTO' ? ' (distribution)' : ''}`;
   const extra = [input.source, input.mode === 'AUTO' ? null : input.mode]
     .filter(Boolean)

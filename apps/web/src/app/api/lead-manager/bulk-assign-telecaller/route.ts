@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { notifyTelecallerNewLeadAssignedSafe } from '@/lib/notifications';
+import { patchLeadsBulk } from '@/lib/lead-manager/bulkLeadPatch';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -37,8 +38,14 @@ async function requireLeadManager(request: NextRequest) {
 
 /**
  * POST /api/lead-manager/bulk-assign-telecaller
- * Body: { lead_ids: string[], telecaller_id?: string, clear?: boolean, notes?: string }
- * Lead Manager / Super Admin only (not TELECALLER).
+ * Body: {
+ *   lead_ids: string[],
+ *   telecaller_id?: string,
+ *   clear?: boolean,
+ *   crm_status?: string,
+ *   lost_reason?: string,
+ *   notes?: string
+ * }
  */
 export async function POST(request: NextRequest) {
   try {
@@ -51,6 +58,8 @@ export async function POST(request: NextRequest) {
       : [];
     const telecallerId = String(body?.telecaller_id || '').trim();
     const clear = Boolean(body?.clear);
+    const crmStatus = String(body?.crm_status || '').trim();
+    const lostReason = String(body?.lost_reason || '').trim();
     const notes = String(body?.notes || '').trim();
 
     if (!leadIds.length) {
@@ -59,16 +68,14 @@ export async function POST(request: NextRequest) {
     if (leadIds.length > 200) {
       return NextResponse.json({ error: 'Max 200 leads per bulk assign' }, { status: 400 });
     }
-    if (!clear && !telecallerId) {
-      return NextResponse.json({ error: 'telecaller_id required' }, { status: 400 });
+    if (!clear && !telecallerId && !crmStatus) {
+      return NextResponse.json({ error: 'Pick telecaller and/or lead status' }, { status: 400 });
     }
-
-    const { supabaseAdmin } = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ error: 'Admin client unavailable' }, { status: 500 });
-    }
-
-    if (!clear) {
+    if (!clear && telecallerId) {
+      const { supabaseAdmin } = getSupabaseAdmin();
+      if (!supabaseAdmin) {
+        return NextResponse.json({ error: 'Admin client unavailable' }, { status: 500 });
+      }
       const { data: telecaller } = await supabaseAdmin
         .from('users_login')
         .select('id, full_name, roles!role_id(role_code)')
@@ -82,58 +89,66 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const { supabaseAdmin } = getSupabaseAdmin();
+    if (!supabaseAdmin) {
+      return NextResponse.json({ error: 'Admin client unavailable' }, { status: 500 });
+    }
+
     const { data: leads, error: leadErr } = await supabaseAdmin
       .from('service_leads')
-      .select('id, lead_number, assigned_telecaller_id')
-      .in('id', leadIds);
+      .select('id, lead_number, status, coupon_meta, assigned_telecaller_id')
+      .in('id', leadIds)
+      .is('deleted_at', null);
 
     if (leadErr) {
       return NextResponse.json({ error: leadErr.message }, { status: 500 });
     }
 
-    const next = clear ? null : telecallerId;
     const found = Array.isArray(leads) ? leads : [];
-    const foundIds = found.map((l) => String(l.id));
-
-    if (!foundIds.length) {
+    if (!found.length) {
       return NextResponse.json({ error: 'No matching leads' }, { status: 404 });
     }
 
-    const { error: updErr } = await supabaseAdmin
-      .from('service_leads')
-      .update({
-        assigned_telecaller_id: next,
-        follow_up_required: next ? true : undefined,
-        updated_at: new Date().toISOString(),
-      })
-      .in('id', foundIds);
+    const { updated, errors } = await patchLeadsBulk(supabaseAdmin, found, {
+      crm_status: crmStatus || undefined,
+      lost_reason: lostReason || undefined,
+      telecaller_id: clear ? null : telecallerId || undefined,
+      clear,
+      actorId: gate.userId,
+      actorName: gate.fullName,
+    });
 
-    if (updErr) {
-      return NextResponse.json({ error: updErr.message || 'Update failed' }, { status: 500 });
-    }
-
-    if (next) {
+    if (!clear && telecallerId) {
       for (const lead of found) {
         const previous = lead.assigned_telecaller_id ? String(lead.assigned_telecaller_id) : null;
+        if (previous === telecallerId) continue;
         void notifyTelecallerNewLeadAssignedSafe({
           leadId: String(lead.id),
           leadNumber: String(lead.lead_number || lead.id),
-          telecallerId: next,
+          telecallerId,
           previousTelecallerId: previous,
           assignedByName: gate.fullName,
-          isReassignment: Boolean(previous && previous !== next),
+          isReassignment: Boolean(previous && previous !== telecallerId),
           notes: notes || `Bulk assigned by ${gate.fullName}`,
         });
       }
     }
 
+    const parts: string[] = [];
+    if (crmStatus) parts.push(`status ${crmStatus}`);
+    if (clear) parts.push('unassigned');
+    else if (telecallerId) parts.push('assigned');
+    const message =
+      parts.length > 0
+        ? `Updated ${updated} lead(s): ${parts.join(' · ')}`
+        : `Updated ${updated} lead(s)`;
+
     return NextResponse.json({
       success: true,
-      updated: foundIds.length,
-      skipped: leadIds.length - foundIds.length,
-      message: clear
-        ? `Cleared assignee on ${foundIds.length} leads`
-        : `Assigned ${foundIds.length} leads`,
+      updated,
+      skipped: leadIds.length - found.length,
+      errors: errors.length ? errors.slice(0, 20) : undefined,
+      message,
     });
   } catch (error: unknown) {
     return NextResponse.json(

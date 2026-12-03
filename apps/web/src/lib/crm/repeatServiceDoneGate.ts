@@ -1,16 +1,37 @@
 import { attachRepeatCustomerFlags, importedRepeatChecked } from '@/lib/crm/repeatCustomer';
+import { resolveCanonicalServiceDoneYmd } from '@/lib/crm/serviceVisits';
 
 export const REPEAT_REQUIRED_FOR_SERVICE_DONE =
   'Repeat customer — pehle "Repeat" mark karein, phir nayi service date select karke Service Done save karein.';
+
+export const SERVICE_DONE_MODE_REQUIRED =
+  'Pehle service ho chuki hai — "Purana Service Done restore" ya "Nayi service (Repeat)" select karein.';
+
+export const RECONFIRM_NO_PRIOR_DATE =
+  'Purani service date nahi mili — nayi service ke liye Repeat + date use karein.';
 
 export function isServiceDoneResult(value: unknown): boolean {
   const v = String(value || '').trim().toUpperCase();
   return v === 'SERVICE_DONE' || v === 'COMPLETED';
 }
 
+export function isTruthyReconfirm(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
+export function isServiceDoneReconfirmOnly(meta: Record<string, any> | null | undefined): boolean {
+  if (!meta || typeof meta !== 'object') return false;
+  return isTruthyReconfirm(meta.service_done_reconfirm);
+}
+
 /** This lead row already had a workshop / service completion recorded. */
 export function leadHasPriorServiceOnRecord(meta: Record<string, any> | null | undefined): boolean {
   if (!meta || typeof meta !== 'object') return false;
+  if (resolveCanonicalServiceDoneYmd(meta)) return true;
   const visits = Array.isArray(meta.service_visits) ? meta.service_visits : [];
   if (visits.length > 0) return true;
   if (String(meta.service_done_api_sent_at || '').trim()) return true;
@@ -18,16 +39,34 @@ export function leadHasPriorServiceOnRecord(meta: Record<string, any> | null | u
   return false;
 }
 
+export function leadNeedsServiceDoneModeChoice(
+  meta: Record<string, any> | null | undefined,
+  phoneSuggestsRepeat?: boolean,
+): boolean {
+  if (resolveCanonicalServiceDoneYmd(meta)) return true;
+  if (leadHasPriorServiceOnRecord(meta)) return true;
+  return Boolean(phoneSuggestsRepeat);
+}
+
 type GateInput = {
   lead: Record<string, any>;
   prevMeta?: Record<string, any>;
   nextMeta: Record<string, any>;
-  /** From GET /api/crm/repeat-customer — phone had an earlier completed service. */
   phoneSuggestsRepeat?: boolean;
+  /** User picked restore (no autocare). */
+  serviceDoneReconfirm?: boolean;
+  serviceDoneMode?: string;
 };
 
 export function repeatRequiredBeforeServiceDone(input: GateInput): boolean {
   if (!isServiceDoneResult(input.nextMeta.last_call_result)) return false;
+  if (
+    isServiceDoneReconfirmOnly(input.nextMeta) ||
+    input.serviceDoneReconfirm ||
+    input.serviceDoneMode === 'restore'
+  ) {
+    return false;
+  }
   if (importedRepeatChecked({ ...input.lead, coupon_meta: input.nextMeta })) return false;
 
   const merged = {
@@ -40,7 +79,44 @@ export function repeatRequiredBeforeServiceDone(input: GateInput): boolean {
 }
 
 export function repeatServiceDoneGateMessage(input: GateInput): string | null {
+  if (!isServiceDoneResult(input.nextMeta.last_call_result)) return null;
+
+  const reconfirm =
+    isServiceDoneReconfirmOnly(input.nextMeta) ||
+    input.serviceDoneReconfirm ||
+    input.serviceDoneMode === 'restore';
+  const needsChoice = leadNeedsServiceDoneModeChoice(input.prevMeta, input.phoneSuggestsRepeat);
+
+  if (needsChoice && !reconfirm && !importedRepeatChecked({ ...input.lead, coupon_meta: input.nextMeta })) {
+    const mode = String(input.serviceDoneMode || '').trim();
+    if (!mode) return SERVICE_DONE_MODE_REQUIRED;
+    if (mode === 'new_visit' && repeatRequiredBeforeServiceDone(input)) return REPEAT_REQUIRED_FOR_SERVICE_DONE;
+  }
+
+  if (reconfirm) {
+    const prior = resolveCanonicalServiceDoneYmd(input.prevMeta);
+    if (!prior) return RECONFIRM_NO_PRIOR_DATE;
+    return null;
+  }
+
   return repeatRequiredBeforeServiceDone(input) ? REPEAT_REQUIRED_FOR_SERVICE_DONE : null;
+}
+
+/** Merge reconfirm save: prior date, no repeat, strip one-shot flag before persist. */
+export function applyServiceDoneReconfirm(
+  prevMeta: Record<string, any>,
+  nextMeta: Record<string, any>,
+): { meta: Record<string, any>; skipAutocareApi: boolean; error?: string } {
+  if (!isServiceDoneReconfirmOnly(nextMeta)) {
+    return { meta: nextMeta, skipAutocareApi: false };
+  }
+  const prior = resolveCanonicalServiceDoneYmd(prevMeta);
+  if (!prior) return { meta: nextMeta, skipAutocareApi: false, error: RECONFIRM_NO_PRIOR_DATE };
+  const meta = { ...nextMeta };
+  meta.service_done_at = prior;
+  meta.repeat_customer = false;
+  delete meta.service_done_reconfirm;
+  return { meta, skipAutocareApi: true };
 }
 
 /** Server PATCH — load phone-level repeat hint when checkbox is off. */
@@ -49,18 +125,35 @@ export async function repeatServiceDoneGateMessageAsync(
   lead: Record<string, any>,
   prevMeta: Record<string, any>,
   nextMeta: Record<string, any>,
+  extra?: { service_done_reconfirm?: boolean; service_done_mode?: string },
 ): Promise<string | null> {
   if (!isServiceDoneResult(nextMeta.last_call_result)) return null;
+
+  const gateInput: GateInput = {
+    lead,
+    prevMeta,
+    nextMeta,
+    serviceDoneReconfirm: extra?.service_done_reconfirm,
+    serviceDoneMode: extra?.service_done_mode,
+  };
+
+  if (extra?.service_done_reconfirm || isServiceDoneReconfirmOnly(nextMeta)) {
+    const prior = resolveCanonicalServiceDoneYmd(prevMeta);
+    if (!prior) return RECONFIRM_NO_PRIOR_DATE;
+    return null;
+  }
+
   if (importedRepeatChecked({ ...lead, coupon_meta: nextMeta })) return null;
 
-  const sync = repeatServiceDoneGateMessage({ lead, prevMeta, nextMeta });
+  const sync = repeatServiceDoneGateMessage(gateInput);
   if (sync) return sync;
 
   try {
     const [flagged] = await attachRepeatCustomerFlags(db, [lead]);
     const phoneSuggests =
       Boolean(flagged?.repeat_customer) && !importedRepeatChecked({ ...lead, coupon_meta: prevMeta });
-    return repeatServiceDoneGateMessage({ lead, prevMeta, nextMeta, phoneSuggestsRepeat: phoneSuggests });
+  gateInput.phoneSuggestsRepeat = phoneSuggests;
+  return repeatServiceDoneGateMessage(gateInput);
   } catch {
     return null;
   }

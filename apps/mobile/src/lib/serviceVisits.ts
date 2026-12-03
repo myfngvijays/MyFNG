@@ -20,6 +20,15 @@ export function listPriorServiceYmds(meta: Record<string, any>, excludeYmd?: str
   return [...set].sort((a, b) => b.localeCompare(a));
 }
 
+export function resolveCanonicalServiceDoneYmd(meta: Record<string, any> | null | undefined): string {
+  if (!meta || typeof meta !== 'object') return '';
+  const sent = dayYmd(meta.service_done_api_visit_at);
+  if (sent) return sent;
+  const cur = dayYmd(meta.service_done_at);
+  if (cur) return cur;
+  return listPriorServiceYmds(meta)[0] || '';
+}
+
 export function deriveLastServiceDoneYmd(meta: Record<string, any>, newServiceYmd?: string): string {
   const newDay = dayYmd(newServiceYmd);
   const visits = Array.isArray(meta?.service_visits) ? meta.service_visits : [];

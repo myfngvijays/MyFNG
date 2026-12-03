@@ -5,8 +5,17 @@ import { createPortal } from 'react-dom';
 import { useRouter, usePathname } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { formatPhoneDisplay, isForeignPhone, toLeadPhone } from '@/lib/phoneIntl';
-import { deriveLastServiceDoneYmd, listPriorServiceYmds, todayIstYmd } from '@/lib/crm/serviceVisits';
-import { repeatServiceDoneGateMessage } from '@/lib/crm/repeatServiceDoneGate';
+import {
+  deriveLastServiceDoneYmd,
+  listPriorServiceYmds,
+  resolveCanonicalServiceDoneYmd,
+  todayIstYmd,
+} from '@/lib/crm/serviceVisits';
+import {
+  leadNeedsServiceDoneModeChoice,
+  repeatServiceDoneGateMessage,
+  SERVICE_DONE_MODE_REQUIRED,
+} from '@/lib/crm/repeatServiceDoneGate';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { mergeAdminStatusChoices } from '@/lib/telecaller/leadDisplayStatus';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
@@ -835,6 +844,7 @@ export default function CrmLeadEditForm({
     service_done_date: '',
     last_service_done_date: '',
     repeat_customer: false,
+    service_done_mode: '' as '' | 'restore' | 'new_visit',
   });
   useEffect(() => {
     fetchLeadDetails();
@@ -1526,6 +1536,14 @@ export default function CrmLeadEditForm({
       lead?.coupon_meta && typeof lead.coupon_meta === 'object' && !Array.isArray(lead.coupon_meta)
         ? lead.coupon_meta
         : {};
+    const phoneSuggests = Boolean(repeatCustomer) && !formData.repeat_customer;
+    const needsChoice =
+      isServiceDoneActivity(formData.activity_result) &&
+      leadNeedsServiceDoneModeChoice(prevMeta as Record<string, any>, phoneSuggests);
+    if (needsChoice && !formData.service_done_mode) {
+      toast.error(SERVICE_DONE_MODE_REQUIRED, { duration: 6000 });
+      return false;
+    }
     const nextMeta = {
       ...prevMeta,
       last_call_result: formData.activity_result,
@@ -1533,18 +1551,25 @@ export default function CrmLeadEditForm({
       service_done_at: isServiceDoneActivity(formData.activity_result)
         ? String(formData.service_done_date || '').trim() || null
         : (prevMeta as any).service_done_at,
+      ...(formData.service_done_mode === 'restore' ? { service_done_reconfirm: true } : {}),
     };
     const repeatMsg = repeatServiceDoneGateMessage({
       lead: lead || {},
       prevMeta: prevMeta as Record<string, any>,
       nextMeta,
-      phoneSuggestsRepeat: Boolean(repeatCustomer) && !formData.repeat_customer,
+      phoneSuggestsRepeat: phoneSuggests,
+      serviceDoneMode: formData.service_done_mode,
+      serviceDoneReconfirm: formData.service_done_mode === 'restore',
     });
     if (repeatMsg) {
       toast.error(repeatMsg, { duration: 6000 });
       return false;
     }
-    if (isServiceDoneActivity(formData.activity_result) && !String(formData.service_done_date || '').trim()) {
+    if (
+      isServiceDoneActivity(formData.activity_result) &&
+      formData.service_done_mode !== 'restore' &&
+      !String(formData.service_done_date || '').trim()
+    ) {
       setErrors((prev) => ({ ...prev, service_done_date: 'Select service done date' }));
       toast.error('Select service done date');
       return false;
@@ -1563,6 +1588,7 @@ export default function CrmLeadEditForm({
       ...(enteringDone
         ? {
             service_done_date: '',
+            service_done_mode: '' as const,
             last_service_done_date:
               prev.service_done_date ||
               deriveLastServiceDoneYmd(meta, '') ||
@@ -1572,6 +1598,31 @@ export default function CrmLeadEditForm({
     };
   };
 
+  const setServiceDoneMode = (mode: 'restore' | 'new_visit') => {
+    touchLead();
+    const meta =
+      lead?.coupon_meta && typeof lead.coupon_meta === 'object' && !Array.isArray(lead.coupon_meta)
+        ? lead.coupon_meta
+        : {};
+    setFormData((prev) =>
+      mode === 'restore'
+        ? {
+            ...prev,
+            service_done_mode: 'restore',
+            repeat_customer: false,
+            service_done_date: resolveCanonicalServiceDoneYmd(meta as Record<string, any>),
+          }
+        : {
+            ...prev,
+            service_done_mode: 'new_visit',
+            service_done_date: '',
+            last_service_done_date:
+              prev.last_service_done_date ||
+              deriveLastServiceDoneYmd(meta as Record<string, any>, ''),
+          },
+    );
+  };
+
   const onRepeatCustomerChange = (checked: boolean) => {
     touchLead();
     setFormData((prev) => {
@@ -1579,6 +1630,9 @@ export default function CrmLeadEditForm({
       return {
         ...prev,
         repeat_customer: checked,
+        ...(checked
+          ? { service_done_mode: 'new_visit' as const }
+          : {}),
         ...(checked && isServiceDoneActivity(prev.activity_result)
           ? {
               last_service_done_date:
@@ -1690,6 +1744,7 @@ export default function CrmLeadEditForm({
         second_car: showSecondCar ? serializeSecondCar(secondCar) : null,
         referred_by: serializeReferredBy(referredBy),
         repeat_customer: Boolean(formData.repeat_customer),
+        ...(formData.service_done_mode === 'restore' ? { service_done_reconfirm: true } : {}),
       };
 
       const payload: any = {
@@ -1744,6 +1799,11 @@ export default function CrmLeadEditForm({
           ? { status: selectedActivity.lead_status }
           : { status: 'NEW' }),
         coupon_meta: nextMeta,
+        ...(formData.service_done_mode === 'restore'
+          ? { service_done_reconfirm: true, service_done_mode: 'restore' }
+          : formData.service_done_mode === 'new_visit'
+            ? { service_done_mode: 'new_visit' }
+            : {}),
 
         coupon_codes: selectedCodes,
         applied_coupon: nextApplied || null,
@@ -1965,8 +2025,20 @@ export default function CrmLeadEditForm({
 
   const statusTone = panelStatusTone(formData.activity_result);
 
+  const leadMetaForService =
+    lead?.coupon_meta && typeof lead.coupon_meta === 'object' && !Array.isArray(lead.coupon_meta)
+      ? (lead.coupon_meta as Record<string, any>)
+      : {};
+  const phoneSuggestsForChoice = Boolean(repeatCustomer) && !formData.repeat_customer;
+  const needsServiceDoneChoice =
+    isServiceDoneActivity(formData.activity_result) &&
+    leadNeedsServiceDoneModeChoice(leadMetaForService, phoneSuggestsForChoice);
+  const canonicalPriorService = resolveCanonicalServiceDoneYmd(leadMetaForService);
+
   const showRepeatServiceDates =
-    isServiceDoneActivity(formData.activity_result) && Boolean(String(formData.last_service_done_date || '').trim());
+    isServiceDoneActivity(formData.activity_result) &&
+    formData.service_done_mode === 'new_visit' &&
+    Boolean(String(formData.last_service_done_date || '').trim() || formData.repeat_customer);
 
   const priorServiceYmds = (() => {
     const meta =
@@ -2007,15 +2079,74 @@ export default function CrmLeadEditForm({
     }
   };
 
-  const serviceDoneDateOverview = isServiceDoneActivity(formData.activity_result) ? (
+  const serviceDoneModeSelector = needsServiceDoneChoice ? (
+    <div className="col-span-full rounded-lg border border-sky-200 bg-sky-50/90 p-2">
+      <p className="text-[10px] font-bold uppercase tracking-wide text-[#023D95]">Pehle service ho chuki — kaunsa case?</p>
+      <div className="mt-1.5 flex flex-col gap-1.5 lg:flex-row">
+        <label
+          className={`flex flex-1 cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-[11px] leading-snug ${
+            formData.service_done_mode === 'restore' ? 'border-[#023D95] bg-white shadow-sm' : 'border-sky-200/80'
+          }`}
+        >
+          <input
+            type="radio"
+            name="service_done_mode"
+            className="mt-0.5"
+            checked={formData.service_done_mode === 'restore'}
+            onChange={() => setServiceDoneMode('restore')}
+          />
+          <span>
+            <span className="font-bold text-slate-900">Not repeated</span> — purana Service Done restore
+            {canonicalPriorService ? (
+              <span className="font-semibold tabular-nums text-slate-700"> ({canonicalPriorService})</span>
+            ) : null}
+            <span className="block text-[10px] font-medium text-slate-600">myfngautocare pe dubara hit nahi</span>
+          </span>
+        </label>
+        <label
+          className={`flex flex-1 cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-[11px] leading-snug ${
+            formData.service_done_mode === 'new_visit' ? 'border-amber-500 bg-white shadow-sm' : 'border-sky-200/80'
+          }`}
+        >
+          <input
+            type="radio"
+            name="service_done_mode"
+            className="mt-0.5"
+            checked={formData.service_done_mode === 'new_visit'}
+            onChange={() => setServiceDoneMode('new_visit')}
+          />
+          <span>
+            <span className="font-bold text-amber-950">Nayi service</span> — Repeat ✓ + nayi date
+            <span className="block text-[10px] font-medium text-amber-900/80">autocare Won list pe naya row</span>
+          </span>
+        </label>
+      </div>
+    </div>
+  ) : null;
+
+  const serviceDoneDateOverview =
+    isServiceDoneActivity(formData.activity_result) &&
+    (!needsServiceDoneChoice || Boolean(formData.service_done_mode)) ? (
     <div
       className={`shrink-0 overflow-hidden rounded-lg border shadow-sm ${
-        showRepeatServiceDates
-          ? 'min-w-[min(100%,21rem)] max-w-full border-amber-300/80 bg-amber-50/90'
-          : 'min-w-[10.5rem] border-slate-200 bg-white'
+        formData.service_done_mode === 'restore'
+          ? 'min-w-[10.5rem] border-emerald-300/80 bg-emerald-50/90'
+          : showRepeatServiceDates
+            ? 'min-w-[min(100%,21rem)] max-w-full border-amber-300/80 bg-amber-50/90'
+            : 'min-w-[10.5rem] border-slate-200 bg-white'
       }`}
     >
-      {showRepeatServiceDates ? (
+      {formData.service_done_mode === 'restore' ? (
+        <div className="px-2 py-1.5">
+          <FieldLabel compact>Service date (restore)</FieldLabel>
+          <input
+            type="text"
+            readOnly
+            value={formData.service_done_date || canonicalPriorService || '—'}
+            className={`${ic(false, true)} min-h-[2rem] text-xs`}
+          />
+        </div>
+      ) : showRepeatServiceDates ? (
         <div className="flex min-h-[4.25rem] items-stretch">
           <div className="min-w-0 flex-1 border-r border-amber-200/80">
             <div className="flex items-center justify-between bg-amber-100/90 px-2 py-1">
@@ -3040,6 +3171,7 @@ export default function CrmLeadEditForm({
                     />
                   </div>
                 </div>
+                {serviceDoneModeSelector}
                 {referredTo.length > 0 || serviceDoneDateOverview ? (
                   <div className="col-span-full flex flex-wrap items-start gap-2 border-t border-slate-100 pt-2">
                     {referredTo.length > 0 ? (

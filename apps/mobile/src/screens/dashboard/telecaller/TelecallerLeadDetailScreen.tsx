@@ -27,8 +27,17 @@ import { workshopPublicPageAddress } from '../../../lib/workshopDisplay';
 import { formatPreferredSlotLabel } from '../../../lib/preferredSlot';
 import { useAuth } from '../../../context/AuthContext';
 import { apiFetch } from '../../../lib/api';
-import { deriveLastServiceDoneYmd, listPriorServiceYmds, todayIstYmd } from '../../../lib/serviceVisits';
-import { repeatServiceDoneBlocked } from '../../../lib/repeatServiceDoneGate';
+import {
+  deriveLastServiceDoneYmd,
+  listPriorServiceYmds,
+  resolveCanonicalServiceDoneYmd,
+  todayIstYmd,
+} from '../../../lib/serviceVisits';
+import {
+  leadNeedsServiceDoneModeChoice,
+  repeatServiceDoneBlocked,
+  SERVICE_DONE_MODE_REQUIRED,
+} from '../../../lib/repeatServiceDoneGate';
 import { closeLeadFollowUps, crmLeadClosedForFollowUp } from '../../../lib/telecaller/crmFollowUpClose';
 import LeadRecordingBrain from '../../../components/telecaller/LeadRecordingBrain';
 import { parseIds } from '../../../lib/parseIds';
@@ -596,6 +605,7 @@ export default function TelecallerLeadDetailScreen({
     time: '',
     serviceDate: '',
     lastServiceDate: '',
+    serviceDoneMode: '' as '' | 'restore' | 'new_visit',
   });
   const [statusOptions, setStatusOptions] =
     useState<CallDisposition[]>(DEFAULT_STATUS_OPTIONS);
@@ -910,8 +920,17 @@ export default function TelecallerLeadDetailScreen({
       Alert.alert('Missing info', 'Valid 10-digit phone required');
       return false;
     }
+    const phoneSuggests = Boolean(repeatCustomer) && !editForm.repeat_customer;
+    const needsServiceMode =
+      activityData.result === 'SERVICE_DONE' &&
+      leadNeedsServiceDoneModeChoice(couponMeta, phoneSuggests);
+    if (needsServiceMode && !activityData.serviceDoneMode && !quiet) {
+      Alert.alert('Service Done', SERVICE_DONE_MODE_REQUIRED);
+      return false;
+    }
     if (
       activityData.result === 'SERVICE_DONE' &&
+      activityData.serviceDoneMode !== 'restore' &&
       !String(activityData.serviceDate || '').trim()
     ) {
       if (!quiet) Alert.alert('Missing info', 'Select service done date');
@@ -925,9 +944,11 @@ export default function TelecallerLeadDetailScreen({
         repeat_customer: editForm.repeat_customer,
         service_done_at:
           activityData.result === 'SERVICE_DONE' ? activityData.serviceDate : couponMeta.service_done_at,
+        ...(activityData.serviceDoneMode === 'restore' ? { service_done_reconfirm: true } : {}),
       },
       Boolean(editForm.repeat_customer),
-      Boolean(repeatCustomer) && !editForm.repeat_customer,
+      phoneSuggests,
+      activityData.serviceDoneMode,
     );
     if (repeatBlock) {
       if (!quiet) Alert.alert('Service Done', repeatBlock);
@@ -1167,6 +1188,11 @@ export default function TelecallerLeadDetailScreen({
         // Never auto-fire update WA for Interested / Lost / etc.
         send_booking_updated_whatsapp: false,
         form_hydrated: true,
+        ...(activityData.serviceDoneMode === 'restore'
+          ? { service_done_reconfirm: true, service_done_mode: 'restore' }
+          : activityData.serviceDoneMode === 'new_visit'
+            ? { service_done_mode: 'new_visit' }
+            : {}),
       };
 
       let result: { success?: boolean; servicesChanged?: boolean; whatsapp?: any } | null = null;
@@ -1423,6 +1449,7 @@ export default function TelecallerLeadDetailScreen({
       nextMeta,
       Boolean(editForm.repeat_customer),
       Boolean(repeatCustomer) && !editForm.repeat_customer,
+      activityData.serviceDoneMode,
     );
     if (repeatBlock && opt.id === 'SERVICE_DONE') {
       Alert.alert('Service Done', repeatBlock);
@@ -1462,6 +1489,11 @@ export default function TelecallerLeadDetailScreen({
           status: opt.lead_status || undefined,
           pickup_required: opt.id === 'BOOKING_CONFIRMED' ? true : undefined,
           coupon_meta: nextMeta,
+          ...(activityData.serviceDoneMode === 'restore'
+            ? { service_done_reconfirm: true, service_done_mode: 'restore' }
+            : activityData.serviceDoneMode === 'new_visit'
+              ? { service_done_mode: 'new_visit' }
+              : {}),
           send_booking_confirmed_whatsapp:
             opt.id === 'BOOKING_CONFIRMED' &&
             String(prevMeta.last_call_result || '').toUpperCase() !== 'BOOKING_CONFIRMED',
@@ -3728,7 +3760,12 @@ export default function TelecallerLeadDetailScreen({
           {activityData.result === 'SERVICE_DONE' ? (() => {
             const meta =
               lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
-            const showPrior = Boolean(String(activityData.lastServiceDate || '').trim());
+            const phoneSuggests = Boolean(repeatCustomer) && !editForm.repeat_customer;
+            const needsChoice = leadNeedsServiceDoneModeChoice(meta, phoneSuggests);
+            const canonical = resolveCanonicalServiceDoneYmd(meta);
+            const showPrior =
+              activityData.serviceDoneMode === 'new_visit' &&
+              Boolean(String(activityData.lastServiceDate || '').trim());
             const priorYmds = (() => {
               const list = listPriorServiceYmds(meta, activityData.serviceDate);
               const last = String(activityData.lastServiceDate || '').trim().slice(0, 10);
@@ -3736,7 +3773,77 @@ export default function TelecallerLeadDetailScreen({
               if (last) merged.add(last);
               return [...merged].sort((a, b) => b.localeCompare(a));
             })();
-            return showPrior ? (
+            return (
+              <>
+                {needsChoice ? (
+                  <View
+                    style={{
+                      marginTop: 10,
+                      padding: 10,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: 'rgba(2, 61, 149, 0.25)',
+                      backgroundColor: '#E8F2FF',
+                    }}
+                  >
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#023D95', marginBottom: 8 }}>
+                      PEHLE SERVICE HO CHUKI — KAUNSA CASE?
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        activityTouchedRef.current = true;
+                        touchLead();
+                        setEditField('repeat_customer', false);
+                        setActivityData((prev) => ({
+                          ...prev,
+                          serviceDoneMode: 'restore',
+                          serviceDate: resolveCanonicalServiceDoneYmd(meta),
+                        }));
+                      }}
+                      style={{
+                        paddingVertical: 8,
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: 'rgba(2,61,149,0.15)',
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>
+                        Not repeated — purana Service Done restore
+                        {canonical ? ` (${canonical})` : ''}
+                      </Text>
+                      <Text style={{ fontSize: 10, color: '#475569', marginTop: 2 }}>
+                        autocare pe dubara hit nahi {activityData.serviceDoneMode === 'restore' ? '✓' : ''}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        activityTouchedRef.current = true;
+                        touchLead();
+                        setActivityData((prev) => ({
+                          ...prev,
+                          serviceDoneMode: 'new_visit',
+                          serviceDate: '',
+                          lastServiceDate:
+                            prev.lastServiceDate || deriveLastServiceDoneYmd(meta, ''),
+                        }));
+                      }}
+                      style={{ paddingVertical: 8 }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#78350F' }}>
+                        Nayi service — Repeat + nayi date {activityData.serviceDoneMode === 'new_visit' ? '✓' : ''}
+                      </Text>
+                      <Text style={{ fontSize: 10, color: '#92400E', marginTop: 2 }}>autocare Won pe naya row</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {activityData.serviceDoneMode === 'restore' ? (
+                  <View style={{ marginTop: 10, padding: 8, borderRadius: 8, backgroundColor: '#ECFDF5' }}>
+                    <Text style={styles.formLabel}>Service date (restore)</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: '#065F46' }}>
+                      {activityData.serviceDate || canonical || '—'}
+                    </Text>
+                  </View>
+                ) : null}
+                {showPrior ? (
               <View
                 style={{
                   flexDirection: 'row',
@@ -3802,7 +3909,7 @@ export default function TelecallerLeadDetailScreen({
                   />
                 </View>
               </View>
-            ) : (
+            ) : activityData.serviceDoneMode === 'restore' ? null : (!needsChoice || activityData.serviceDoneMode) ? (
               <View style={{ marginTop: 10, minWidth: 140 }}>
                 <Text style={styles.formLabel}>Service done date</Text>
                 <TextInput
@@ -3816,6 +3923,8 @@ export default function TelecallerLeadDetailScreen({
                   }}
                 />
               </View>
+            ) : null}
+              </>
             );
           })() : null}
         </View>

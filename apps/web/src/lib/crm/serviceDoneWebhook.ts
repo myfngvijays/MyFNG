@@ -214,6 +214,7 @@ export function queueLeadStatusApis(
   prevResult: unknown,
   nextResult: unknown,
   actorName?: string | null,
+  opts?: { skipServiceDoneApi?: boolean },
 ) {
   const prev = normalizeCrmResult(prevResult);
   const next = normalizeCrmResult(nextResult);
@@ -233,7 +234,7 @@ export function queueLeadStatusApis(
       .maybeSingle();
     const freshMeta =
       freshRow?.coupon_meta && typeof freshRow.coupon_meta === 'object' ? freshRow.coupon_meta : {};
-    const wantServiceDone = needsServiceDoneApiSend(prev, next, freshMeta, freshRow || {});
+    const wantServiceDone = needsServiceDoneApiSend(prev, next, freshMeta, freshRow || {}, opts);
     if (prev === next) {
       if (!wantServiceDone) return;
       ({ matched, fired } = await runApiTemplatesForStatusChange(db, leadId, prev, next, {

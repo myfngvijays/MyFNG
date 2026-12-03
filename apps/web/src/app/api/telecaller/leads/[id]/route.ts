@@ -1,5 +1,8 @@
 import { withServiceVisit } from '@/lib/crm/serviceVisits';
-import { repeatServiceDoneGateMessageAsync } from '@/lib/crm/repeatServiceDoneGate';
+import {
+  applyServiceDoneReconfirm,
+  repeatServiceDoneGateMessageAsync,
+} from '@/lib/crm/repeatServiceDoneGate';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
@@ -130,6 +133,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     const body = await request.json().catch(() => ({}));
+    let skipServiceDoneApi = false;
     if (body?.disposition_only === true) {
       const prevMeta =
         (existingLead as any)?.coupon_meta && typeof (existingLead as any).coupon_meta === 'object'
@@ -138,9 +142,35 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       const incoming =
         body?.coupon_meta && typeof body.coupon_meta === 'object' ? body.coupon_meta : {};
       const nextMetaDraft = { ...prevMeta, ...incoming };
-      const gateMsg = await repeatServiceDoneGateMessageAsync(db, existingLead as any, prevMeta, nextMetaDraft);
+      if (body?.service_done_reconfirm === true) nextMetaDraft.service_done_reconfirm = true;
+      const gateMsg = await repeatServiceDoneGateMessageAsync(db, existingLead as any, prevMeta, nextMetaDraft, {
+        service_done_reconfirm: Boolean(body?.service_done_reconfirm),
+        service_done_mode: String(body?.service_done_mode || ''),
+      });
       if (gateMsg) return NextResponse.json({ error: gateMsg }, { status: 400 });
-      const nextMeta = withServiceVisit(prevMeta, nextMetaDraft);
+      const reconfirmApplied = applyServiceDoneReconfirm(prevMeta as Record<string, any>, nextMetaDraft);
+      if (reconfirmApplied.error) {
+        return NextResponse.json({ error: reconfirmApplied.error }, { status: 400 });
+      }
+      skipServiceDoneApi = reconfirmApplied.skipAutocareApi;
+      const visitDraft =
+        skipServiceDoneApi && reconfirmApplied.meta
+          ? { ...reconfirmApplied.meta, service_done_reconfirm: true }
+          : reconfirmApplied.meta;
+      const nextMeta = withServiceVisit(prevMeta, visitDraft);
+      if (skipServiceDoneApi) {
+        const hist = Array.isArray(nextMeta.profile_history) ? nextMeta.profile_history : [];
+        nextMeta.profile_history = [
+          {
+            at: new Date().toISOString(),
+            summary: 'Service Done restored (purani date, autocare skip)',
+            status: 'SERVICE_DONE',
+            event: 'FIELDS',
+            by: String(userProfile?.full_name || '').trim() || undefined,
+          },
+          ...hist,
+        ].slice(0, 50);
+      }
       // Optional activity line (e.g. "Booking confirmed → In Service" from the Booking Confirmed list).
       if (body?.history_entry && typeof body.history_entry === 'object') {
         const prevHistory = Array.isArray((prevMeta as any).profile_history) ? (prevMeta as any).profile_history : [];
@@ -197,6 +227,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         (prevMeta as any).last_call_result,
         nextMeta.last_call_result,
         String(userProfile?.full_name || '').trim() || null,
+        { skipServiceDoneApi },
       );
       let whatsapp: { sent?: boolean; skipped?: boolean; skipReason?: string } | null = null;
       const nextCall = String(nextMeta.last_call_result || '').toUpperCase();
@@ -622,17 +653,45 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       };
     }
 
-    const gateMeta =
+    skipServiceDoneApi = Boolean(body?.service_done_reconfirm);
+    const gateMetaIn =
       update.coupon_meta && typeof update.coupon_meta === 'object'
-        ? (update.coupon_meta as Record<string, any>)
-        : (nextMeta as Record<string, any>);
+        ? ({ ...(update.coupon_meta as Record<string, any>) } as Record<string, any>)
+        : ({ ...nextMeta } as Record<string, any>);
+    if (body?.service_done_reconfirm === true) gateMetaIn.service_done_reconfirm = true;
     const fullSaveGate = await repeatServiceDoneGateMessageAsync(
       db,
       existingLead as any,
       prevMeta as Record<string, any>,
-      gateMeta,
+      gateMetaIn,
+      {
+        service_done_reconfirm: Boolean(body?.service_done_reconfirm),
+        service_done_mode: String(body?.service_done_mode || ''),
+      },
     );
     if (fullSaveGate) return NextResponse.json({ error: fullSaveGate }, { status: 400 });
+    const reconfirmApplied = applyServiceDoneReconfirm(prevMeta as Record<string, any>, gateMetaIn);
+    if (reconfirmApplied.error) {
+      return NextResponse.json({ error: reconfirmApplied.error }, { status: 400 });
+    }
+    skipServiceDoneApi = reconfirmApplied.skipAutocareApi;
+    if (update.coupon_meta && typeof update.coupon_meta === 'object') {
+      update.coupon_meta = reconfirmApplied.meta;
+      if (skipServiceDoneApi) {
+        const cm = update.coupon_meta as Record<string, any>;
+        const hist = Array.isArray(cm.profile_history) ? cm.profile_history : [];
+        cm.profile_history = [
+          {
+            at: nowIso,
+            summary: 'Service Done restored (purani date, autocare skip)',
+            status: 'SERVICE_DONE',
+            event: 'FIELDS',
+            by: String(userProfile?.full_name || '').trim() || undefined,
+          },
+          ...hist,
+        ].slice(0, 50);
+      }
+    }
 
     // Prefer admin update; fall back to user client if admin fails
     let updated: any = null;
@@ -917,7 +976,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     // Service Done → workshop-leads panel on the website.
     if (update.coupon_meta && typeof update.coupon_meta === 'object') {
-      queueLeadStatusApis(db, leadId, prevCall, nextCall, String(userProfile?.full_name || '').trim() || null);
+      queueLeadStatusApis(db, leadId, prevCall, nextCall, String(userProfile?.full_name || '').trim() || null, {
+        skipServiceDoneApi,
+      });
     }
 
     if (crmLeadClosedForFollowUp(closedLead)) {

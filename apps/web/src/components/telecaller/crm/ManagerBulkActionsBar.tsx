@@ -1,9 +1,19 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Loader2, MessageCircle, UserPlus, X } from 'lucide-react';
+import { CheckCircle2, Loader2, MessageCircle, Pencil, UserPlus, X } from 'lucide-react';
+function crmStatusSelectClass(code?: string) {
+  const c = String(code || '').toUpperCase();
+  if (c === 'SERVICE_DONE' || c === 'BOOKING_CONFIRMED') return 'bg-emerald-100 text-emerald-900 border-emerald-200';
+  if (c === 'LOST') return 'bg-rose-100 text-rose-900 border-rose-200';
+  if (c === 'INTERESTED' || c === 'WILL_VISIT') return 'bg-amber-100 text-amber-950 border-amber-200';
+  if (c === 'CALLBACK' || c === 'RINGING') return 'bg-violet-100 text-violet-900 border-violet-200';
+  if (c === 'FRESH') return 'bg-blue-100 text-blue-800 border-blue-200';
+  return 'bg-slate-100 text-slate-800 border-slate-200';
+}
 
 type Telecaller = { id: string; full_name: string | null };
+type CrmStatus = { code: string; name: string };
 
 type Props = {
   selectedIds: string[];
@@ -22,6 +32,9 @@ export default function ManagerBulkActionsBar({
   onDone,
 }: Props) {
   const [bulkTcId, setBulkTcId] = useState('');
+  const [bulkCrmStatus, setBulkCrmStatus] = useState('');
+  const [crmStatuses, setCrmStatuses] = useState<CrmStatus[]>([]);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [waOpen, setWaOpen] = useState(false);
   const [waMode, setWaMode] = useState<'text' | 'template'>('text');
@@ -32,6 +45,33 @@ export default function ManagerBulkActionsBar({
   );
   const [sendingWa, setSendingWa] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/lead-manager/statuses');
+        const json = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        const rows = Array.isArray(json?.statuses) ? json.statuses : [];
+        setCrmStatuses(
+          rows
+            .filter((r: any) => r?.is_active !== false && String(r?.code || '').trim())
+            .map((r: any) => ({ code: String(r.code).toUpperCase(), name: String(r.name || r.code) })),
+        );
+      } catch {
+        setCrmStatuses([
+          { code: 'FRESH', name: 'Fresh' },
+          { code: 'INTERESTED', name: 'Interested' },
+          { code: 'CALLBACK', name: 'Follow-up' },
+          { code: 'RINGING', name: 'Ringing' },
+        ]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!waOpen || !allowBulkWhatsApp) return;
@@ -62,9 +102,10 @@ export default function ManagerBulkActionsBar({
 
   if (!selectedIds.length) return null;
 
-  const runAssign = async (clear = false) => {
-    if (!clear && !bulkTcId) {
-      setMsg('Pick a telecaller');
+  const runBulkPatch = async (opts?: { clear?: boolean }) => {
+    const clear = Boolean(opts?.clear);
+    if (!clear && !bulkTcId && !bulkCrmStatus) {
+      setMsg('Pick lead status and/or telecaller');
       return;
     }
     setAssigning(true);
@@ -75,17 +116,21 @@ export default function ManagerBulkActionsBar({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           lead_ids: selectedIds,
-          telecaller_id: clear ? undefined : bulkTcId,
+          telecaller_id: clear ? undefined : bulkTcId || undefined,
           clear,
+          crm_status: bulkCrmStatus || undefined,
         }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json?.error || 'Assign failed');
+      if (!res.ok) throw new Error(json?.error || 'Update failed');
       setMsg(json?.message || `Updated ${json?.updated || selectedIds.length}`);
+      setBulkEditOpen(false);
+      setBulkCrmStatus('');
+      setBulkTcId('');
       onDone();
       onClear();
     } catch (e: any) {
-      setMsg(e?.message || 'Assign failed');
+      setMsg(e?.message || 'Update failed');
     } finally {
       setAssigning(false);
     }
@@ -140,12 +185,18 @@ export default function ManagerBulkActionsBar({
     <>
       <div className="sticky top-2 z-20 rounded-2xl bg-gradient-to-r from-[#023D95] to-[#004AAD] text-white px-4 py-3 shadow-lg flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-sm font-bold shrink-0">
-            {selectedIds.length} selected
-          </span>
+          <span className="text-sm font-bold shrink-0">{selectedIds.length} selected</span>
           {msg ? <span className="text-xs text-blue-100 truncate">{msg}</span> : null}
         </div>
         <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBulkEditOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white/15 border border-white/25 px-3 py-2 text-xs font-bold hover:bg-white/20"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Bulk edit
+          </button>
           <select
             className="rounded-lg border-0 bg-white/15 px-3 py-2 text-xs font-semibold text-white min-w-[160px]"
             value={bulkTcId}
@@ -163,7 +214,7 @@ export default function ManagerBulkActionsBar({
           <button
             type="button"
             disabled={assigning}
-            onClick={() => void runAssign(false)}
+            onClick={() => void runBulkPatch()}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-bold text-[#023D95] disabled:opacity-60"
           >
             {assigning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
@@ -172,7 +223,7 @@ export default function ManagerBulkActionsBar({
           <button
             type="button"
             disabled={assigning}
-            onClick={() => void runAssign(true)}
+            onClick={() => void runBulkPatch({ clear: true })}
             className="rounded-lg border border-white/40 px-3 py-2 text-xs font-semibold hover:bg-white/10 disabled:opacity-60"
           >
             Unassign
@@ -195,6 +246,76 @@ export default function ManagerBulkActionsBar({
           </button>
         </div>
       </div>
+
+      {bulkEditOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setBulkEditOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white shadow-xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
+              <button type="button" onClick={() => setBulkEditOpen(false)} className="p-1 rounded hover:bg-slate-100">
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+              <p className="text-sm text-slate-700">
+                Selected leads: <span className="font-bold">{selectedIds.length}</span>
+              </p>
+              <span className="w-6" />
+            </div>
+            <div className="p-4 space-y-4">
+              <div className="rounded-xl border border-slate-200 p-3 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm font-medium text-slate-800">Update lead status</span>
+                  <select
+                    value={bulkCrmStatus}
+                    onChange={(e) => setBulkCrmStatus(e.target.value)}
+                    className={`text-[11px] font-semibold rounded-full pl-3 pr-8 py-1.5 border cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-400 max-w-[170px] ${
+                      bulkCrmStatus ? crmStatusSelectClass(bulkCrmStatus) : 'bg-rose-50 text-rose-700 border-rose-200'
+                    }`}
+                  >
+                    <option value="">Keep current</option>
+                    {crmStatuses.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                  <span className="text-sm font-medium text-slate-800">Re/assign telecaller</span>
+                  <select
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-800 max-w-[170px]"
+                    value={bulkTcId}
+                    onChange={(e) => setBulkTcId(e.target.value)}
+                  >
+                    <option value="">Keep current</option>
+                    {telecallers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.full_name || t.id.slice(0, 8)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-500">
+                New assignee ko puri lead history dikhegi. Activity me &quot;Lead reassigned …&quot; log hoga.
+              </p>
+              <button
+                type="button"
+                disabled={assigning || (!bulkCrmStatus && !bulkTcId)}
+                onClick={() => void runBulkPatch()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-sm font-bold py-3 disabled:opacity-60"
+              >
+                {assigning ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                PROCEED WITH {selectedIds.length} LEADS
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {waOpen && allowBulkWhatsApp ? (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4">

@@ -1,4 +1,5 @@
 import 'server-only';
+import { isServiceDoneReconfirmOnly } from '@/lib/crm/repeatServiceDoneGate';
 import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
 import { dayYmd } from '@/lib/crm/serviceVisits';
 
@@ -98,7 +99,9 @@ export function needsServiceDoneApiSend(
   nextResult: unknown,
   meta: Record<string, any>,
   lead: Record<string, any>,
+  opts?: { skipServiceDoneApi?: boolean },
 ): boolean {
+  if (opts?.skipServiceDoneApi || isServiceDoneReconfirmOnly(meta)) return false;
   const next = normalizeCrmResult(nextResult);
   if (next !== 'SERVICE_DONE') return false;
   const prev = normalizeCrmResult(prevResult);

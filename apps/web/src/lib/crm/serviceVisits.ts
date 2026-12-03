@@ -27,6 +27,17 @@ export function listPriorServiceYmds(meta: Record<string, any>, excludeYmd?: str
   return [...set].sort((a, b) => b.localeCompare(a));
 }
 
+/** Latest saved service date on this lead (for restore-after-WhatsApp flow). */
+export function resolveCanonicalServiceDoneYmd(meta: Record<string, any> | null | undefined): string {
+  if (!meta || typeof meta !== 'object') return '';
+  const sent = dayYmd(meta.service_done_api_visit_at);
+  if (sent) return sent;
+  const cur = dayYmd(meta.service_done_at);
+  if (cur) return cur;
+  const visits = listPriorServiceYmds(meta);
+  return visits[0] || '';
+}
+
 /** Previous completion on this lead (for repeat UI / re-service). */
 export function deriveLastServiceDoneYmd(meta: Record<string, any>, newServiceYmd?: string): string {
   const newDay = dayYmd(newServiceYmd);
@@ -58,6 +69,10 @@ export function withServiceVisit<T extends Record<string, any>>(prev: Record<str
   const out: Record<string, any> = { ...next };
   if (visits.length || out.service_visits !== undefined) out.service_visits = visits;
   if (!isDone(out.last_call_result)) return out as T;
+  if (out.service_done_reconfirm === true) {
+    delete out.service_done_reconfirm;
+    return out as T;
+  }
 
   const oldDate = day(before.service_done_at);
   const newDate = day(out.service_done_at);
