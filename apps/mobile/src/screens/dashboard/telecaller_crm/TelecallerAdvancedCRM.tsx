@@ -73,6 +73,11 @@ import {
   NewLeadPopupCard,
   type NewLeadPopupPayload,
 } from '../../../components/telecaller/NewLeadPopup';
+import {
+  CRM_MANUAL_LEADS_EVENT,
+  ManualLeadsAssignedPopupCard,
+  type ManualLeadsAssignedPayload,
+} from '../../../components/telecaller/ManualLeadsAssignedPopup';
 
 /** Keep Home / Leads mounted at full size so search / pickers stay usable after resume. */
 const HIDDEN_TAB: ViewStyle = {
@@ -693,6 +698,7 @@ export default function TelecallerAdvancedCRM() {
     Array<{ key: string; leadId: string; name: string; reason: string; whenLabel: string; title: string }>
   >([]);
   const [newLeadPopups, setNewLeadPopups] = useState<NewLeadPopupPayload[]>([]);
+  const [manualAssignPopups, setManualAssignPopups] = useState<ManualLeadsAssignedPayload[]>([]);
   const newLeadPopupEnabled = useRef(true);
   const newLeadSoundEnabled = useRef(true);
   const newLeadSoundId = useRef<CrmNewLeadSoundId>('bright');
@@ -826,10 +832,17 @@ export default function TelecallerAdvancedCRM() {
       CRM_NEW_LEAD_POPUP_EVENT,
       (p: NewLeadPopupPayload) => pushNewLeadPopup(p),
     );
+    const manualSub = DeviceEventEmitter.addListener(
+      CRM_MANUAL_LEADS_EVENT,
+      (p: ManualLeadsAssignedPayload) => {
+        setManualAssignPopups((prev) => [p, ...prev].slice(0, 3));
+      },
+    );
     return () => {
       prefSub.remove();
       soundSub.remove();
       popupSub.remove();
+      manualSub.remove();
     };
   }, [pushNewLeadPopup]);
 
@@ -1618,6 +1631,29 @@ export default function TelecallerAdvancedCRM() {
               }}
               onDismiss={() =>
                 setNewLeadPopups((prev) => prev.filter((row) => row.leadId !== note.leadId))
+              }
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {manualAssignPopups.length > 0 ? (
+        <View style={[styles.newLeadPopupHost, { top: 120 }]} pointerEvents="box-none">
+          {manualAssignPopups.map((note) => (
+            <ManualLeadsAssignedPopupCard
+              key={note.key}
+              payload={note}
+              onOpen={() => {
+                setManualAssignPopups((prev) => prev.filter((row) => row.key !== note.key));
+                if (note.leadId) {
+                  setDetailLeadId(note.leadId);
+                  setDetailEditing(false);
+                } else {
+                  setTab('queue');
+                }
+              }}
+              onDismiss={() =>
+                setManualAssignPopups((prev) => prev.filter((row) => row.key !== note.key))
               }
             />
           ))}

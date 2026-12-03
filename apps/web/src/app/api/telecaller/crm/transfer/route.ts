@@ -6,6 +6,7 @@ import { leadDisplayStatus } from '@/lib/telecaller/leadDisplayStatus';
 import { istDayBounds } from '@/lib/telecaller/crmDateRange';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
 import { logLeadAssignActivity, resolveTelecallerDisplayName } from '@/lib/telecaller/leadActivityAudit';
+import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,7 +45,7 @@ export async function POST(request: NextRequest) {
 
     const { data: lead } = await db
       .from('service_leads')
-      .select('id, assigned_telecaller_id, status, customer_name, coupon_meta, is_incomplete')
+      .select('id, lead_number, assigned_telecaller_id, status, customer_name, coupon_meta, is_incomplete')
       .eq('id', leadId)
       .maybeSingle();
 
@@ -70,6 +71,16 @@ export async function POST(request: NextRequest) {
           toName,
           mode: transferType,
         }).catch(() => undefined);
+
+        const actorName = String((profile as { full_name?: string })?.full_name || '').trim() || 'Telecaller';
+        void notifyTelecallerBulkLeadsAssignedManual({
+          telecallerId: toId,
+          count: 1,
+          assignedByName: actorName,
+          isReassignment: true,
+          leadId,
+          leadNumber: String(lead.lead_number || leadId),
+        });
       }
     }
 

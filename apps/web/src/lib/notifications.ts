@@ -344,6 +344,56 @@ export async function notifyTelecallerClickToCallRinging(params: {
   });
 }
 
+/**
+ * One in-app + push toast for manager bulk assign/reassign (not per lead).
+ * Web float uses NotificationContext realtime on `notifications` INSERT.
+ */
+export async function notifyTelecallerBulkLeadsAssignedManual(params: {
+  telecallerId: string;
+  count: number;
+  assignedByName: string;
+  isReassignment?: boolean;
+  leadId?: string;
+  leadNumber?: string;
+}) {
+  const telecallerId = String(params.telecallerId || '').trim();
+  const count = Math.max(0, Math.floor(Number(params.count) || 0));
+  if (!telecallerId || count < 1) return;
+
+  const by = String(params.assignedByName || 'Manager').trim() || 'Manager';
+  const leadId = String(params.leadId || '').trim();
+  const leadNumber = String(params.leadNumber || '').trim();
+  const single = count === 1 && leadId;
+
+  const title = `${count}+ Leads Assigned Manually by ${by}`;
+  const message = single
+    ? params.isReassignment
+      ? `Lead ${leadNumber || 'reassigned'} — tap Open to view full history.`
+      : `Lead ${leadNumber || 'assigned'} — tap Open to view.`
+    : params.isReassignment
+      ? `${count} lead(s) reassigned to your queue — open CRM to work them.`
+      : `${count} new lead(s) in your queue — open CRM to work them.`;
+
+  await createNotification({
+    userId: telecallerId,
+    type: 'LEAD_ASSIGNED',
+    title,
+    message,
+    priority: 'HIGH',
+    leadId: single ? leadId : undefined,
+    leadNumber: single ? leadNumber || undefined : undefined,
+    relatedUserName: by,
+    actionUrl: single ? `/dashboard/telecaller/leads/${leadId}` : '/dashboard/telecaller/leads',
+    metadata: {
+      kind: 'BULK_LEAD_ASSIGN',
+      count,
+      manual: true,
+      is_reassignment: Boolean(params.isReassignment),
+      assigned_by: by,
+    },
+  });
+}
+
 export async function notifyTelecallerAssignedToLead(params: {
   leadId: string;
   leadNumber: string;
@@ -351,6 +401,8 @@ export async function notifyTelecallerAssignedToLead(params: {
   assignedByName?: string;
   isReassignment?: boolean;
   notes?: string;
+  customerName?: string;
+  customerPhone?: string;
   /** Override push / bell text (e.g. "New app booking — call now"). */
   title?: string;
   message?: string;
@@ -375,7 +427,16 @@ export async function notifyTelecallerAssignedToLead(params: {
     leadNumber,
     relatedUserName: assignedByName,
     actionUrl: `/dashboard/telecaller/leads/${leadId}`,
-    metadata: { is_reassignment: Boolean(isReassignment) },
+    metadata: {
+      is_reassignment: Boolean(isReassignment),
+      manual: false,
+      ...(String(params.customerName || '').trim()
+        ? {
+            customer_name: String(params.customerName).trim(),
+            customer_phone: String(params.customerPhone || '').trim() || undefined,
+          }
+        : {}),
+    },
   });
 }
 
@@ -406,6 +467,23 @@ export async function notifyTelecallerNewLeadAssignedSafe(params: {
 
   const leadNumber = String(params.leadNumber || leadId);
 
+  let customerName = '';
+  let customerPhone = '';
+  try {
+    const { supabaseAdmin } = getSupabaseAdmin();
+    if (supabaseAdmin) {
+      const { data: leadRow } = await supabaseAdmin
+        .from('service_leads')
+        .select('customer_name, customer_phone')
+        .eq('id', leadId)
+        .maybeSingle();
+      customerName = String((leadRow as any)?.customer_name || '').trim();
+      customerPhone = String((leadRow as any)?.customer_phone || '').trim();
+    }
+  } catch {
+    /* non-blocking */
+  }
+
   try {
     await notifyTelecallerAssignedToLead({
       leadId,
@@ -416,6 +494,8 @@ export async function notifyTelecallerNewLeadAssignedSafe(params: {
       notes: params.notes,
       title: params.title,
       message: params.message,
+      customerName: customerName || undefined,
+      customerPhone: customerPhone || undefined,
     });
   } catch (err) {
     console.warn('[notifyTelecallerNewLeadAssignedSafe] failed (non-blocking):', err);

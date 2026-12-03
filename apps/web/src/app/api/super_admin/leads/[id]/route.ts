@@ -5,7 +5,7 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { resolveUserProfile } from '@/lib/telecaller/resolveUserProfile';
 import { LEAD_SOURCES, normalizeLeadSource } from '@/lib/enquiry/createLead';
 import { PANEL_ACCESS_ROLES } from '@/lib/super-admin-auth';
-import { notifyTelecallerNewLeadAssignedSafe } from '@/lib/notifications';
+import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
 import { buildAdminCrmStatusCouponMeta, adminCrmMappedWorkshopStatus } from '@/lib/telecaller/leadDisplayStatus';
 import { buildPreferredSlot } from '@/lib/preferred-slot';
 import { refundWalletOnBookingCancel } from '@/lib/booking-wallet-refund';
@@ -363,13 +363,13 @@ export async function PATCH(
           .select('full_name')
           .eq('id', auth.userId)
           .maybeSingle();
-        void notifyTelecallerNewLeadAssignedSafe({
+        void notifyTelecallerBulkLeadsAssignedManual({
+          telecallerId: nextAssigneeId,
+          count: 1,
+          assignedByName: actor?.full_name || 'Admin',
+          isReassignment: Boolean(previousAssigneeId),
           leadId: id,
           leadNumber: String(data?.lead_number || id),
-          telecallerId: nextAssigneeId,
-          previousTelecallerId: previousAssigneeId,
-          assignedByName: actor?.full_name || undefined,
-          isReassignment: Boolean(previousAssigneeId),
         });
       } catch (notifyErr) {
         console.warn('[super_admin/leads] assign notify failed', notifyErr);

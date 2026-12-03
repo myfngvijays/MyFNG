@@ -15,6 +15,7 @@ import {
   leadNeedsServiceDoneModeChoice,
   repeatServiceDoneGateMessage,
   SERVICE_DONE_MODE_REQUIRED,
+  showServiceDoneModeChoiceUi,
 } from '@/lib/crm/repeatServiceDoneGate';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { mergeAdminStatusChoices } from '@/lib/telecaller/leadDisplayStatus';
@@ -1537,9 +1538,15 @@ export default function CrmLeadEditForm({
         ? lead.coupon_meta
         : {};
     const phoneSuggests = Boolean(repeatCustomer) && !formData.repeat_customer;
-    const needsChoice =
-      isServiceDoneActivity(formData.activity_result) &&
-      leadNeedsServiceDoneModeChoice(prevMeta as Record<string, any>, phoneSuggests);
+    const openedAsServiceDone =
+      initialActivityOnLoadRef.current !== null &&
+      isServiceDoneActivity(initialActivityOnLoadRef.current);
+    const needsChoice = showServiceDoneModeChoiceUi({
+      selectingServiceDone: isServiceDoneActivity(formData.activity_result),
+      needsMetadataChoice: leadNeedsServiceDoneModeChoice(prevMeta as Record<string, any>, phoneSuggests),
+      openedAsServiceDone,
+      leftServiceDoneSinceOpen,
+    });
     if (needsChoice && !formData.service_done_mode) {
       toast.error(SERVICE_DONE_MODE_REQUIRED, { duration: 6000 });
       return false;
@@ -1905,6 +1912,8 @@ export default function CrmLeadEditForm({
   const skipAutoSave = useRef(true);
   const userEdited = useRef(false);
   const activityBase = useRef<Record<string, string> | null>(null);
+  const initialActivityOnLoadRef = useRef<string | null>(null);
+  const [leftServiceDoneSinceOpen, setLeftServiceDoneSinceOpen] = useState(false);
   const touchLead = () => {
     userEdited.current = true;
   };
@@ -1949,7 +1958,21 @@ export default function CrmLeadEditForm({
     skipAutoSave.current = true;
     userEdited.current = false;
     activityBase.current = null;
+    initialActivityOnLoadRef.current = null;
+    setLeftServiceDoneSinceOpen(false);
   }, [leadId]);
+  useEffect(() => {
+    if (loading || initialActivityOnLoadRef.current !== null) return;
+    initialActivityOnLoadRef.current = String(formData.activity_result || '').trim();
+  }, [loading, formData.activity_result]);
+  useEffect(() => {
+    const openedAs =
+      initialActivityOnLoadRef.current !== null &&
+      isServiceDoneActivity(initialActivityOnLoadRef.current);
+    if (openedAs && !isServiceDoneActivity(formData.activity_result)) {
+      setLeftServiceDoneSinceOpen(true);
+    }
+  }, [formData.activity_result]);
   // Closing the panel / switching chat within the 800ms autosave delay must not drop the last edit.
   useEffect(
     () => () => {
@@ -2030,9 +2053,14 @@ export default function CrmLeadEditForm({
       ? (lead.coupon_meta as Record<string, any>)
       : {};
   const phoneSuggestsForChoice = Boolean(repeatCustomer) && !formData.repeat_customer;
-  const needsServiceDoneChoice =
-    isServiceDoneActivity(formData.activity_result) &&
-    leadNeedsServiceDoneModeChoice(leadMetaForService, phoneSuggestsForChoice);
+  const openedAsServiceDone =
+    initialActivityOnLoadRef.current !== null && isServiceDoneActivity(initialActivityOnLoadRef.current);
+  const needsServiceDoneChoice = showServiceDoneModeChoiceUi({
+    selectingServiceDone: isServiceDoneActivity(formData.activity_result),
+    needsMetadataChoice: leadNeedsServiceDoneModeChoice(leadMetaForService, phoneSuggestsForChoice),
+    openedAsServiceDone,
+    leftServiceDoneSinceOpen,
+  });
   const canonicalPriorService = resolveCanonicalServiceDoneYmd(leadMetaForService);
 
   const showRepeatServiceDates =

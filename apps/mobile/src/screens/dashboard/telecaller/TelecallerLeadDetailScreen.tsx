@@ -36,6 +36,7 @@ import {
 import {
   leadNeedsServiceDoneModeChoice,
   repeatServiceDoneBlocked,
+  showServiceDoneModeChoiceUi,
   SERVICE_DONE_MODE_REQUIRED,
 } from '../../../lib/repeatServiceDoneGate';
 import { closeLeadFollowUps, crmLeadClosedForFollowUp } from '../../../lib/telecaller/crmFollowUpClose';
@@ -650,8 +651,29 @@ export default function TelecallerLeadDetailScreen({
     };
   }, [leadId]);
 
+  useEffect(() => {
+    initialActivityOnLoadRef.current = null;
+    setLeftServiceDoneSinceOpen(false);
+  }, [leadId]);
+
+  useEffect(() => {
+    if (loading || initialActivityOnLoadRef.current !== null) return;
+    initialActivityOnLoadRef.current = String(activityData.result || '').trim();
+  }, [loading, activityData.result]);
+
+  useEffect(() => {
+    const openedAs =
+      initialActivityOnLoadRef.current !== null &&
+      String(initialActivityOnLoadRef.current).toUpperCase() === 'SERVICE_DONE';
+    if (openedAs && activityData.result !== 'SERVICE_DONE') {
+      setLeftServiceDoneSinceOpen(true);
+    }
+  }, [activityData.result]);
+
   const lastPhoneLookupRef = React.useRef<string>('');
   const activityTouchedRef = React.useRef(false);
+  const initialActivityOnLoadRef = React.useRef<string | null>(null);
+  const [leftServiceDoneSinceOpen, setLeftServiceDoneSinceOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -921,9 +943,15 @@ export default function TelecallerLeadDetailScreen({
       return false;
     }
     const phoneSuggests = Boolean(repeatCustomer) && !editForm.repeat_customer;
-    const needsServiceMode =
-      activityData.result === 'SERVICE_DONE' &&
-      leadNeedsServiceDoneModeChoice(couponMeta, phoneSuggests);
+    const openedAsServiceDone =
+      initialActivityOnLoadRef.current !== null &&
+      String(initialActivityOnLoadRef.current).toUpperCase() === 'SERVICE_DONE';
+    const needsServiceMode = showServiceDoneModeChoiceUi({
+      selectingServiceDone: activityData.result === 'SERVICE_DONE',
+      needsMetadataChoice: leadNeedsServiceDoneModeChoice(couponMeta, phoneSuggests),
+      openedAsServiceDone,
+      leftServiceDoneSinceOpen,
+    });
     if (needsServiceMode && !activityData.serviceDoneMode && !quiet) {
       Alert.alert('Service Done', SERVICE_DONE_MODE_REQUIRED);
       return false;
@@ -3761,7 +3789,15 @@ export default function TelecallerLeadDetailScreen({
             const meta =
               lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
             const phoneSuggests = Boolean(repeatCustomer) && !editForm.repeat_customer;
-            const needsChoice = leadNeedsServiceDoneModeChoice(meta, phoneSuggests);
+            const openedAsServiceDone =
+              initialActivityOnLoadRef.current !== null &&
+              String(initialActivityOnLoadRef.current).toUpperCase() === 'SERVICE_DONE';
+            const needsChoice = showServiceDoneModeChoiceUi({
+              selectingServiceDone: activityData.result === 'SERVICE_DONE',
+              needsMetadataChoice: leadNeedsServiceDoneModeChoice(meta, phoneSuggests),
+              openedAsServiceDone,
+              leftServiceDoneSinceOpen,
+            });
             const canonical = resolveCanonicalServiceDoneYmd(meta);
             const showPrior =
               activityData.serviceDoneMode === 'new_visit' &&

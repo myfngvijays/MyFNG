@@ -455,6 +455,17 @@ export function setupFcmNotificationHandlers(onOpen?: PushOpenHandler) {
       return;
     }
     const pushType = String(data.type || '');
+    const manual = data.manual === '1' || kind === 'BULK_LEAD_ASSIGN';
+    if (pushType === 'LEAD_ASSIGNED' && manual) {
+      const { emitManualLeadsAssignedPopup } = require('../components/telecaller/ManualLeadsAssignedPopup');
+      emitManualLeadsAssignedPopup({
+        title: remoteMessage.notification?.title || 'Leads assigned',
+        message: remoteMessage.notification?.body || '',
+        leadId: data.lead_id ? String(data.lead_id) : undefined,
+        count: data.count ? Number(data.count) : undefined,
+      });
+      return;
+    }
     if (pushType === 'LEAD_ASSIGNED' && data.lead_id) {
       const { emitNewLeadPopup } = require('../components/telecaller/NewLeadPopup');
       emitNewLeadPopup({

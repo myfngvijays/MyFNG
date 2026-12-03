@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
-import { notifyTelecallerNewLeadAssignedSafe } from '@/lib/notifications';
+import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
 import { patchLeadsBulk } from '@/lib/lead-manager/bulkLeadPatch';
 
 export const dynamic = 'force-dynamic';
@@ -119,17 +119,20 @@ export async function POST(request: NextRequest) {
     });
 
     if (!clear && telecallerId) {
+      let assignCount = 0;
+      let sawReassignment = false;
       for (const lead of found) {
         const previous = lead.assigned_telecaller_id ? String(lead.assigned_telecaller_id) : null;
         if (previous === telecallerId) continue;
-        void notifyTelecallerNewLeadAssignedSafe({
-          leadId: String(lead.id),
-          leadNumber: String(lead.lead_number || lead.id),
+        assignCount += 1;
+        if (previous) sawReassignment = true;
+      }
+      if (assignCount > 0) {
+        void notifyTelecallerBulkLeadsAssignedManual({
           telecallerId,
-          previousTelecallerId: previous,
+          count: assignCount,
           assignedByName: gate.fullName,
-          isReassignment: Boolean(previous && previous !== telecallerId),
-          notes: notes || `Bulk assigned by ${gate.fullName}`,
+          isReassignment: sawReassignment,
         });
       }
     }

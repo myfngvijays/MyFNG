@@ -249,6 +249,12 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           setUnreadCount(prev => prev + 1);
 
           const kind = String((newNotification as any)?.metadata?.kind || '');
+          const toastTitle =
+            kind === 'BULK_LEAD_ASSIGN' && newNotification.message
+              ? `${newNotification.title}`
+              : newNotification.title;
+          const toastBody =
+            kind === 'BULK_LEAD_ASSIGN' ? newNotification.message : undefined;
           if (kind === 'CALLER_ID' && typeof window !== 'undefined') {
             window.dispatchEvent(
               new CustomEvent('crm:callerId', {
@@ -261,18 +267,50 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
                 },
               }),
             );
+          } else if (kind === 'BULK_LEAD_ASSIGN') {
+            toast.custom(
+              (t) => (
+                <div
+                  className={`${
+                    t.visible ? 'animate-enter' : 'animate-leave'
+                  } max-w-md w-full bg-white shadow-lg rounded-2xl pointer-events-auto flex ring-1 ring-black/5 border border-violet-200`}
+                >
+                  <div className="flex-1 w-0 p-4">
+                    <p className="text-sm font-bold text-violet-900">{toastTitle}</p>
+                    {toastBody ? (
+                      <p className="mt-1 text-xs text-slate-600">{toastBody}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex border-l border-violet-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toast.dismiss(t.id);
+                        if (newNotification.action_url) {
+                          window.location.href = newNotification.action_url;
+                        }
+                      }}
+                      className="w-full border border-transparent rounded-none rounded-r-2xl p-4 flex items-center justify-center text-xs font-bold text-violet-700 hover:bg-violet-50"
+                    >
+                      Open
+                    </button>
+                  </div>
+                </div>
+              ),
+              { duration: 6000 },
+            );
           } else if (newNotification.priority === 'URGENT') {
             toast.error(newNotification.title, {
               duration: 5000,
               icon: '🚨'
             });
           } else if (newNotification.priority === 'HIGH') {
-            toast(newNotification.title, {
+            toast(toastTitle, {
               duration: 4000,
               icon: '⚠️'
             });
           } else {
-            toast.success(newNotification.title, {
+            toast.success(toastTitle, {
               duration: 3000
             });
           }

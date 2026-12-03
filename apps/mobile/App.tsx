@@ -263,6 +263,36 @@ function AppContent() {
         return;
       }
 
+      if (type === 'LEAD_ASSIGNED') {
+        if (!nav?.isReady?.()) return;
+        const manual = data.manual === '1' || kind === 'BULK_LEAD_ASSIGN';
+        const count = Number(data.count || 0);
+        if (manual && leadId && count <= 1) {
+          try {
+            nav.navigate('TelecallerLeadDetail', { leadId });
+            return;
+          } catch {
+            /* fallthrough */
+          }
+        }
+        if (manual || count > 1) {
+          try {
+            nav.navigate('TelecallerDashboard');
+            return;
+          } catch {
+            /* fallthrough */
+          }
+        }
+        if (leadId) {
+          try {
+            nav.navigate('TelecallerLeadDetail', { leadId });
+            return;
+          } catch {
+            /* fallthrough */
+          }
+        }
+      }
+
       if (!nav?.isReady?.()) return;
 
       if (type === 'REFERRAL_MILESTONE' || type === 'REFERRAL_UPDATE') {

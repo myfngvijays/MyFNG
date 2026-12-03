@@ -78,18 +78,32 @@ export async function dispatchPushToUser(userId: string, notification: Notificat
   const title = notification.title;
   const body = notification.message;
   const meta = (notification as any)?.metadata || {};
+  const leadId = notification.lead_id ? String(notification.lead_id) : '';
+  const kind = String(meta.kind || '');
+  const manual = Boolean(meta.manual);
+  const count = Number(meta.count || 0);
+  let deepLink = '';
+  if (kind === 'BULK_LEAD_ASSIGN' || manual) {
+    deepLink = leadId ? `staff://telecaller/lead/${leadId}` : 'staff://telecaller/crm';
+  } else if (leadId && String(notification.type || '') === 'LEAD_ASSIGNED') {
+    deepLink = `staff://telecaller/lead/${leadId}`;
+  }
   const data = {
     notification_id: notification.id,
     type: notification.type,
-    kind: String(meta.kind || ''),
+    kind,
     direction: String(meta.direction || ''),
     customer_name: String(meta.customer_name || ''),
     customer_phone: String(meta.customer_phone || ''),
     place: String(meta.place || ''),
     session_id: String(meta.session_id || ''),
     action_url: notification.action_url || null,
-    lead_id: notification.lead_id || null,
+    lead_id: leadId || null,
     lead_number: notification.lead_number || null,
+    count: count > 0 ? String(count) : '',
+    manual: manual ? '1' : '0',
+    assigned_by: String(notification.related_user_name || meta.assigned_by || ''),
+    deep_link: deepLink,
   };
 
   // Mobile (FCM)

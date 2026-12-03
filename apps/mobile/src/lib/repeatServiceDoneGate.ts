@@ -33,6 +33,17 @@ export function leadNeedsServiceDoneModeChoice(
   return Boolean(phoneSuggestsRepeat);
 }
 
+export function showServiceDoneModeChoiceUi(input: {
+  selectingServiceDone: boolean;
+  needsMetadataChoice: boolean;
+  openedAsServiceDone: boolean;
+  leftServiceDoneSinceOpen: boolean;
+}): boolean {
+  if (!input.selectingServiceDone || !input.needsMetadataChoice) return false;
+  if (!input.openedAsServiceDone) return true;
+  return input.leftServiceDoneSinceOpen;
+}
+
 export function repeatServiceDoneBlocked(
   prevMeta: Record<string, any>,
   nextMeta: Record<string, any>,
@@ -44,7 +55,11 @@ export function repeatServiceDoneBlocked(
   const mode = String(serviceDoneMode || '').trim();
   if (mode === 'restore' || nextMeta.service_done_reconfirm) return null;
 
-  const needsChoice = leadNeedsServiceDoneModeChoice(prevMeta, phoneSuggestsRepeat);
+  const wasAlreadyServiceDone = String(prevMeta.last_call_result || '').toUpperCase() === 'SERVICE_DONE';
+  const stayingServiceDone =
+    wasAlreadyServiceDone && String(nextMeta.last_call_result || '').toUpperCase() === 'SERVICE_DONE';
+  const needsChoice =
+    leadNeedsServiceDoneModeChoice(prevMeta, phoneSuggestsRepeat) && !stayingServiceDone;
   if (needsChoice && !mode) return SERVICE_DONE_MODE_REQUIRED;
 
   if (formRepeat || truthyRepeat(nextMeta.repeat_customer)) return null;

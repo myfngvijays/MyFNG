@@ -6,7 +6,7 @@
 
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { notifyTelecallerAssignedToLead } from '@/lib/notifications';
+import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,13 +112,13 @@ export async function POST(request: Request) {
             Boolean((currentLead as any)?.assigned_telecaller_id) &&
             String((currentLead as any)?.assigned_telecaller_id) !== String(assign_to_id);
 
-          await notifyTelecallerAssignedToLead({
+          await notifyTelecallerBulkLeadsAssignedManual({
+            telecallerId: assign_to_id,
+            count: 1,
+            assignedByName: userProfile.full_name || 'Team lead',
+            isReassignment,
             leadId: entity_id,
             leadNumber: (currentLead as any)?.lead_number || entity_id,
-            telecallerId: assign_to_id,
-            assignedByName: userProfile.full_name || undefined,
-            isReassignment,
-            notes: notes || undefined,
           });
         } catch (e) {
           console.warn('Telecaller assignment notification failed (non-blocking):', e);

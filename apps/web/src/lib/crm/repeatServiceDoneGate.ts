@@ -48,6 +48,18 @@ export function leadNeedsServiceDoneModeChoice(
   return Boolean(phoneSuggestsRepeat);
 }
 
+/** Restore vs new-visit picker — only when moving into Service Done, not when merely viewing an existing Service Done lead. */
+export function showServiceDoneModeChoiceUi(input: {
+  selectingServiceDone: boolean;
+  needsMetadataChoice: boolean;
+  openedAsServiceDone: boolean;
+  leftServiceDoneSinceOpen: boolean;
+}): boolean {
+  if (!input.selectingServiceDone || !input.needsMetadataChoice) return false;
+  if (!input.openedAsServiceDone) return true;
+  return input.leftServiceDoneSinceOpen;
+}
+
 type GateInput = {
   lead: Record<string, any>;
   prevMeta?: Record<string, any>;
@@ -85,7 +97,11 @@ export function repeatServiceDoneGateMessage(input: GateInput): string | null {
     isServiceDoneReconfirmOnly(input.nextMeta) ||
     input.serviceDoneReconfirm ||
     input.serviceDoneMode === 'restore';
-  const needsChoice = leadNeedsServiceDoneModeChoice(input.prevMeta, input.phoneSuggestsRepeat);
+  const wasAlreadyServiceDone = isServiceDoneResult(input.prevMeta?.last_call_result);
+  const stayingServiceDone =
+    wasAlreadyServiceDone && isServiceDoneResult(input.nextMeta.last_call_result);
+  const needsChoice =
+    leadNeedsServiceDoneModeChoice(input.prevMeta, input.phoneSuggestsRepeat) && !stayingServiceDone;
 
   if (needsChoice && !reconfirm && !importedRepeatChecked({ ...input.lead, coupon_meta: input.nextMeta })) {
     const mode = String(input.serviceDoneMode || '').trim();

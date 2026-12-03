@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
-import { notifyTelecallerNewLeadAssignedSafe } from '@/lib/notifications';
+import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -109,15 +109,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: updErr.message || 'Update failed' }, { status: 500 });
     }
 
-    if (next) {
-      void notifyTelecallerNewLeadAssignedSafe({
+    if (next && next !== previous) {
+      void notifyTelecallerBulkLeadsAssignedManual({
+        telecallerId: next,
+        count: 1,
+        assignedByName: gate.fullName,
+        isReassignment: Boolean(previous),
         leadId,
         leadNumber: String(lead.lead_number || leadId),
-        telecallerId: next,
-        previousTelecallerId: previous,
-        assignedByName: gate.fullName,
-        isReassignment: Boolean(previous && previous !== next),
-        notes: notes || 'Assigned by Lead Manager',
       });
     }
 
