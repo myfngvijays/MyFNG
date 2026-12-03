@@ -40,6 +40,20 @@ export function isWorkshopActiveStatus(status: unknown): boolean {
   return WORKSHOP_ACTIVE_STATUSES.has(String(status || '').trim().toUpperCase());
 }
 
+/** Workshop finished or post-QC — keep pipeline status; CRM Fresh via coupon_meta only. */
+const PRESERVE_PIPELINE_ON_REBOOK = new Set([
+  'COMPLETED',
+  'WORK_COMPLETED',
+  'QC_PENDING',
+  'DELIVERED',
+  'CLOSED',
+]);
+
+export function preservePipelineStatusOnRebook(status: unknown): boolean {
+  const s = String(status || '').trim().toUpperCase();
+  return isWorkshopActiveStatus(s) || PRESERVE_PIPELINE_ON_REBOOK.has(s);
+}
+
 /** Friendly current CRM status of a lead ("Interested", "Lost", "Booking confirmed"…). */
 export function currentLeadStatusLabel(lead: Record<string, any> | null | undefined): string {
   try {
@@ -630,7 +644,7 @@ export async function upsertBookingServiceLead(
 
   const patch: Record<string, unknown> = {
     ...restPayload,
-    status: isWorkshopActiveStatus(previousStatus) ? previousStatus : 'NEW',
+    status: preservePipelineStatusOnRebook(previousStatus) ? previousStatus : 'NEW',
     lead_priority: 'HIGH',
     is_incomplete: false,
     coupon_meta: nextCouponMeta,
