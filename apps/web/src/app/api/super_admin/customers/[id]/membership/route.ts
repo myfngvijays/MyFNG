@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import {
   adminActivateCustomerMembership,
   adminExpireCustomerMembership,
+  adminManualMembershipBenefitClaim,
   saveMembershipClaimsButtonOverride,
 } from '@/lib/membership-admin';
 import { NextRequest, NextResponse } from 'next/server';
@@ -69,6 +70,23 @@ export async function POST(
         return NextResponse.json({ error: result.error, details: (result as any).details }, { status: result.status });
       }
       return NextResponse.json({ success: true, expired_count: result.expired_count });
+    }
+
+    if (action === 'claim') {
+      const result = await adminManualMembershipBenefitClaim(supabaseAdmin, {
+        customerId,
+        benefitCode: String(body.benefit_code || ''),
+        vehicleNumber: typeof body.vehicle_number === 'string' ? body.vehicle_number : null,
+        adminUserId: auth.user?.id || null,
+      });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: result.status || 400 });
+      }
+      return NextResponse.json({
+        success: true,
+        lead: result.lead,
+        claim: result.claim,
+      });
     }
 
     if (action === 'claims_button') {

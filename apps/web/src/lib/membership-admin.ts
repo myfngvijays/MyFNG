@@ -243,3 +243,50 @@ export async function saveMembershipClaimsButtonOverride(
     stored: storedOnMembership ? ('membership' as const) : ('profile' as const),
   };
 }
+
+export async function adminManualMembershipBenefitClaim(
+  supabaseAdmin: any,
+  input: {
+    customerId: string;
+    benefitCode: string;
+    vehicleNumber?: string | null;
+    adminUserId?: string | null;
+  },
+) {
+  const { createAutoMembershipClaimBooking } = await import('@/lib/membership-benefits-service');
+  const { data: customer } = await supabaseAdmin
+    .from('customers')
+    .select('id, phone, full_name')
+    .eq('id', input.customerId)
+    .maybeSingle();
+  if (!customer) {
+    return { ok: false as const, status: 404, error: 'Customer not found' };
+  }
+  const benefitCode = String(input.benefitCode || '').trim().toUpperCase();
+  if (!benefitCode) {
+    return { ok: false as const, status: 400, error: 'benefit_code is required' };
+  }
+  const result = await createAutoMembershipClaimBooking(
+    supabaseAdmin,
+    {
+      id: String(customer.id),
+      phone: String(customer.phone || ''),
+      full_name: customer.full_name,
+    },
+    benefitCode,
+    input.vehicleNumber ? { vehicle_number: input.vehicleNumber } : null,
+    {
+      adminBypassUnlock: true,
+      createdFrom: 'SUPER_ADMIN',
+      adminUserId: input.adminUserId || null,
+    },
+  );
+  if (!result.success) {
+    return { ok: false as const, status: 400, error: result.error };
+  }
+  return {
+    ok: true as const,
+    lead: result.lead,
+    claim: result.claim,
+  };
+}

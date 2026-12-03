@@ -13,6 +13,7 @@ import { resolveCustomerAccountStatus } from './customer-account-admin';
 import { loadCrmManualReferencesForCustomer } from './crm-manual-references';
 import { parseReferredBy } from './telecaller/crmLeadReference';
 import { isMembershipClaimLead, parseClaimsButtonOverride, usageCountsTowardBenefitQuota } from './membership-benefits-service';
+import { buildMembershipBenefitsPanel } from './membership-customers-admin';
 import { MOBILE_PUSH_PLATFORM } from './push/constants';
 import {
   applyReportDateRangeFilter,
@@ -1196,6 +1197,36 @@ export async function fetchCustomerDetail(supabaseAdmin: any, customerId: string
     pushDevices.some((d: any) => d.is_active === false),
   );
 
+  const membershipsMapped = (membershipsRes.data || []).map((m: any) => {
+    const fromMembership = parseClaimsButtonOverride(m.claims_button_override);
+    const fromPrefs = parseClaimsButtonOverride(
+      profileRes?.data?.preferences && typeof profileRes.data.preferences === 'object'
+        ? (profileRes.data.preferences as Record<string, unknown>).membership_claims_button
+        : 'AUTO',
+    );
+    return {
+      ...m,
+      claims_button_override: fromMembership !== 'AUTO' ? fromMembership : fromPrefs,
+    };
+  });
+  const nowMs = Date.now();
+  const liveMembership = membershipsMapped.find(
+    (m: any) =>
+      String(m.status || '').toUpperCase() === 'ACTIVE' && new Date(String(m.ends_at || 0)).getTime() > nowMs,
+  );
+  let membership_claims_panel: Awaited<ReturnType<typeof buildMembershipBenefitsPanel>> | null = null;
+  if (liveMembership?.id) {
+    try {
+      membership_claims_panel = await buildMembershipBenefitsPanel(
+        supabaseAdmin,
+        liveMembership,
+        String(customer.phone || ''),
+      );
+    } catch {
+      membership_claims_panel = null;
+    }
+  }
+
   return {
     customer: {
       ...customer,
@@ -1234,18 +1265,8 @@ export async function fetchCustomerDetail(supabaseAdmin: any, customerId: string
         }
       : null,
     wallet_transactions: filterVisibleWalletTransactions(walletTransactions || []),
-    memberships: (membershipsRes.data || []).map((m: any) => {
-      const fromMembership = parseClaimsButtonOverride(m.claims_button_override);
-      const fromPrefs = parseClaimsButtonOverride(
-        profileRes?.data?.preferences && typeof profileRes.data.preferences === 'object'
-          ? (profileRes.data.preferences as Record<string, unknown>).membership_claims_button
-          : 'AUTO',
-      );
-      return {
-        ...m,
-        claims_button_override: fromMembership !== 'AUTO' ? fromMembership : fromPrefs,
-      };
-    }),
+    memberships: membershipsMapped,
+    membership_claims_panel,
     membership_usage: usage,
     coupon_assignments: assignmentsRes.data || [],
     coupon_redemptions: redemptions,

@@ -1,5 +1,5 @@
 import { normalizeCustomerPhone } from '@/lib/customer-service-leads';
-import { pushServiceLeadToTeleCRM } from '@/lib/booking-telecrm-sync';
+import { upsertBookingServiceLead } from '@/lib/service-lead-reopen';
 import { sendAutomationWhatsApp } from '@/lib/services/whatsappAutomation';
 import { sendReplyButtonsMessage, sendTextMessage } from '@/lib/services/whatsappService';
 
@@ -87,7 +87,7 @@ function isAuthorizedApprovalPhone(senderPhone: string): boolean {
   });
 }
 
-async function notifyCustomerClaimWhatsApp(
+export async function notifyCustomerClaimWhatsApp(
   triggerKey: 'membership_claim_submitted' | 'membership_claim_approved' | 'membership_claim_rejected',
   input: {
     customerId?: string | null;
@@ -403,8 +403,9 @@ async function finalizeApprovedMembershipClaim(
 
   const serviceLabel = BENEFIT_SERVICE_LABEL[benefitCode] || benefitTitle;
   const leadNumber = generateLeadNumber();
+  const bookingSummary = `[Membership Claim] ${benefitTitle} · ${vehicleNumber}`;
 
-  const leadInsert = {
+  const leadPayload: Record<string, unknown> = {
     lead_number: leadNumber,
     customer_name: customer.full_name || `Customer ${normalizedPhone}`,
     customer_phone: normalizedPhone,
@@ -417,7 +418,7 @@ async function finalizeApprovedMembershipClaim(
     pickup_address: addressLine,
     pickup_required: true,
     service_type: serviceLabel.slice(0, 100),
-    description: `[Membership Claim] ${benefitTitle} · ${vehicleNumber}`,
+    description: bookingSummary,
     status: 'NEW',
     lead_type: 'NORMAL',
     lead_source: 'Membership Claim',
@@ -431,14 +432,20 @@ async function finalizeApprovedMembershipClaim(
     },
   };
 
-  const { data: serviceLead, error: leadError } = await supabaseAdmin
-    .from('service_leads')
-    .insert(leadInsert)
-    .select('id, lead_number, status')
-    .single();
-
-  if (leadError || !serviceLead) {
-    return { success: false, error: leadError?.message || 'Unable to create membership claim booking.' };
+  let serviceLead: { id: string; lead_number: string };
+  try {
+    const upserted = await upsertBookingServiceLead(supabaseAdmin, {
+      phone: normalizedPhone,
+      leadPayload,
+      bookingSummary,
+    });
+    serviceLead = {
+      id: String(upserted.lead.id),
+      lead_number: String(upserted.lead.lead_number),
+    };
+  } catch (leadErr: unknown) {
+    const message = leadErr instanceof Error ? leadErr.message : 'Unable to update membership claim booking.';
+    return { success: false, error: message };
   }
 
   const usageResult = await recordMembershipClaimUsage(supabaseAdmin, {
@@ -451,7 +458,6 @@ async function finalizeApprovedMembershipClaim(
   });
 
   if (!usageResult.ok) {
-    await supabaseAdmin.from('service_leads').delete().eq('id', serviceLead.id);
     return { success: false, error: usageResult.error || 'Unable to record membership claim.' };
   }
 
@@ -464,18 +470,6 @@ async function finalizeApprovedMembershipClaim(
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
-
-  try {
-    await pushServiceLeadToTeleCRM({ ...leadInsert, ...serviceLead }, supabaseAdmin, {
-      leadTag: 'APP',
-      leadSource: 'Membership Claim',
-      createdFrom: 'MOBILE_APP',
-      systemNote: `Lead Source: Membership Claim · ${benefitTitle}`,
-    });
-  } catch (syncErr: unknown) {
-    const message = syncErr instanceof Error ? syncErr.message : String(syncErr);
-    console.error('[membership-claim-approval] TeleCRM sync failed:', message);
-  }
 
   return {
     success: true,

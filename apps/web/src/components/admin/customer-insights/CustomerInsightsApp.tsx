@@ -28,6 +28,10 @@ import {
   MessageCircle,
   ShoppingCart,
   ExternalLink,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import Link from 'next/link';
 import { appPlatformBadgeClass, appPlatformLabel } from '@/lib/app-platform';
@@ -314,6 +318,9 @@ export default function CustomerInsightsApp() {
   const [deleting, setDeleting] = useState(false);
   const [bookingCrmUpdatingId, setBookingCrmUpdatingId] = useState<string | null>(null);
   const [bookingCrmSelectKey, setBookingCrmSelectKey] = useState(0);
+  const [claimingBenefitCode, setClaimingBenefitCode] = useState<string | null>(null);
+  const [reviewingClaimRequestId, setReviewingClaimRequestId] = useState<string | null>(null);
+  const [revokingClaimId, setRevokingClaimId] = useState<string | null>(null);
   const detailPanelRef = useRef<HTMLDivElement>(null);
   const detailBodyRef = useRef<HTMLDivElement>(null);
 
@@ -581,6 +588,25 @@ export default function CustomerInsightsApp() {
     );
   }, [detail?.memberships]);
 
+  const membershipClaimsPanel = detail?.membership_claims_panel as
+    | {
+        benefits?: any[];
+        claim_history?: any[];
+        pending_claim_requests?: any[];
+        claims_unlocked?: boolean;
+        claims_unlock_message?: string | null;
+      }
+    | null
+    | undefined;
+
+  const membershipBenefitRows = useMemo(() => {
+    const all = membershipClaimsPanel?.benefits || [];
+    return {
+      info: all.filter((b) => !b.show_claim_button),
+      claim: all.filter((b) => b.show_claim_button),
+    };
+  }, [membershipClaimsPanel?.benefits]);
+
   const handleManualActivate = async () => {
     if (!selectedId || !activatePlanId) return;
 
@@ -750,6 +776,103 @@ export default function CustomerInsightsApp() {
       setError(e?.message || 'Failed to update claim buttons');
     } finally {
       setActivateLoading(false);
+    }
+  };
+
+  const handleAdminBenefitClaim = async (benefit: { benefit_code: string; title: string }) => {
+    if (!selectedId || !activeMembership) return;
+    const vehicles = detail?.vehicles || [];
+    const defaultPlate = String(vehicles[0]?.vehicle_number || '').trim();
+    const vehicleNumber =
+      vehicles.length <= 1
+        ? defaultPlate
+        : window.prompt(`Car number for “${benefit.title}” claim`, defaultPlate)?.trim() || '';
+    if (!vehicleNumber) {
+      setError('Vehicle number required to claim this benefit');
+      return;
+    }
+    const confirmMsg = `Claim “${benefit.title}” for this customer?\nCar: ${vehicleNumber}\n\n• Isi phone ki purani CRM lead reopen hogi → Fresh (duplicate row nahi)\n• Service type / description = Membership Claim update\n• Customer ko WhatsApp “claim approved” template\n• Cancel → Claim history → Cancel claim`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setClaimingBenefitCode(benefit.benefit_code);
+    setError(null);
+    setActivateMessage(null);
+    try {
+      const res = await fetch(`/api/super_admin/customers/${selectedId}/membership`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'claim',
+          benefit_code: benefit.benefit_code,
+          vehicle_number: vehicleNumber,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Claim failed');
+      await reloadDetail(selectedId);
+      setActivateMessage(
+        `Claim approved · WhatsApp sent · Same lead #${json.lead?.lead_number || '—'} reopened Fresh (no duplicate). Cancel → Claim history.`,
+      );
+    } catch (e: any) {
+      setError(e?.message || 'Failed to claim benefit');
+    } finally {
+      setClaimingBenefitCode(null);
+    }
+  };
+
+  const handleReviewClaimRequest = async (requestId: string, action: 'approve' | 'reject') => {
+    const verb = action === 'approve' ? 'Approve' : 'Reject';
+    if (!window.confirm(`${verb} this pending benefit claim?`)) return;
+    if (!selectedId) return;
+    setReviewingClaimRequestId(requestId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/super_admin/membership-customers/claim-requests/${requestId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Failed to ${action} claim`);
+      await reloadDetail(selectedId);
+      setActivateMessage(action === 'approve' ? 'Claim approved.' : 'Claim rejected.');
+    } catch (e: any) {
+      setError(e?.message || `Failed to ${action} claim`);
+    } finally {
+      setReviewingClaimRequestId(null);
+    }
+  };
+
+  const handleRevokeClaim = async (claim: {
+    id: string;
+    benefit_title?: string;
+    benefit_code?: string;
+    lead_number?: string | null;
+  }) => {
+    const label = claim.benefit_title || claim.benefit_code || 'this benefit';
+    if (
+      !window.confirm(
+        `Cancel "${label}" claim${claim.lead_number ? ` (Booking #${claim.lead_number})` : ''}?\n\n• Benefit quota wapas (2× mein +1)\n• Booking Fresh/Open par cancel\n• Customer ko WhatsApp “could not approve” / cancel template`,
+      )
+    ) {
+      return;
+    }
+    if (!selectedId) return;
+    setRevokingClaimId(claim.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/super_admin/membership-customers/claims/${claim.id}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to revoke claim');
+      await reloadDetail(selectedId);
+      setActivateMessage('Claim cancelled · quota restored · customer notified on WhatsApp.');
+      if (json.warning) window.alert(json.warning);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to revoke claim');
+    } finally {
+      setRevokingClaimId(null);
     }
   };
 
@@ -2335,6 +2458,173 @@ export default function CustomerInsightsApp() {
                       </div>
                     ) : null}
 
+                    {activeMembership && membershipClaimsPanel ? (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 className="font-bold text-emerald-900 flex items-center gap-2">
+                              <Gift className="h-4 w-4" />
+                              Membership benefits
+                            </h3>
+                            <p className="text-xs text-emerald-800 mt-1">
+                              App jaisi list — 2× / quota dikhega. Yahan se manual claim (booking lead banegi).
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 text-[10px] font-bold uppercase px-2 py-1 rounded-full ${
+                              membershipClaimsPanel.claims_unlocked
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {membershipClaimsPanel.claims_unlocked ? 'Claims open' : 'App locked'}
+                          </span>
+                        </div>
+                        {!membershipClaimsPanel.claims_unlocked && membershipClaimsPanel.claims_unlock_message ? (
+                          <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                            App: {membershipClaimsPanel.claims_unlock_message} — admin manual claim phir bhi kar sakte ho.
+                          </p>
+                        ) : null}
+                        <div className="space-y-3">
+                          {membershipBenefitRows.info.length > 0 ? (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 mb-1.5">
+                                Always-on perks
+                              </p>
+                              <div className="grid grid-cols-5 gap-1.5 min-w-0">
+                                {membershipBenefitRows.info.map((b: any) => (
+                                  <div
+                                    key={b.benefit_code}
+                                    className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-center shadow-sm min-h-[72px] flex flex-col justify-between"
+                                    title={b.title}
+                                  >
+                                    <p className="text-[10px] font-bold text-gray-900 leading-tight line-clamp-3">
+                                      {b.title}
+                                    </p>
+                                    <span className="mt-1 inline-block self-center text-[8px] font-bold uppercase text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
+                                      Info
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {membershipBenefitRows.claim.length > 0 ? (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 mb-1.5">
+                                Claim benefits
+                              </p>
+                              <div className="grid grid-cols-3 gap-2">
+                                {membershipBenefitRows.claim.map((b: any) => {
+                                  const usedUp =
+                                    b.max_usage != null &&
+                                    (b.used_count ?? 0) + (b.pending_count ?? 0) >= b.max_usage;
+                                  const canAdminClaim =
+                                    b.show_claim_button && !b.approval_pending && !usedUp;
+                                  return (
+                                    <div
+                                      key={b.benefit_code}
+                                      className="rounded-xl border border-slate-200 bg-white p-2.5 text-sm flex flex-col min-h-[118px]"
+                                    >
+                                      <div className="flex items-start justify-between gap-1 min-h-0">
+                                        <p className="text-[11px] font-bold text-gray-900 leading-snug line-clamp-2">
+                                          {b.title}
+                                        </p>
+                                        <span
+                                          className={`shrink-0 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                            b.approval_pending
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : b.claimable
+                                                ? 'bg-emerald-100 text-emerald-700'
+                                                : 'bg-gray-100 text-gray-600'
+                                          }`}
+                                        >
+                                          {b.quota_label || b.status_label}
+                                        </span>
+                                      </div>
+                                      <div className="mt-1.5 text-[10px] text-gray-600">
+                                        Used <strong>{b.used_count ?? 0}</strong>
+                                        {b.max_usage != null ? `/${b.max_usage}` : ''}
+                                        {b.remaining != null ? (
+                                          <span className="text-emerald-700 font-semibold">
+                                            {' '}
+                                            · {b.remaining} left
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={!canAdminClaim || claimingBenefitCode === b.benefit_code}
+                                        onClick={() => void handleAdminBenefitClaim(b)}
+                                        className="mt-auto pt-2 w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[#004AAD] px-2 py-1.5 text-[10px] font-bold text-white hover:bg-blue-800 disabled:opacity-50"
+                                      >
+                                        {claimingBenefitCode === b.benefit_code ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : null}
+                                        Claim
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {activeMembership && membershipClaimsPanel ? (
+                      <div>
+                        <h3 className="font-bold text-gray-800 mb-2 flex items-center gap-2">
+                          <AlertTriangle className="h-4 w-4 text-amber-600" />
+                          Pending approval
+                        </h3>
+                        {(membershipClaimsPanel.pending_claim_requests || []).length === 0 ? (
+                          <p className="text-sm text-gray-400">No pending benefit claims</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {membershipClaimsPanel.pending_claim_requests.map((req: any) => (
+                              <div
+                                key={req.id}
+                                className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-sm"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <div className="font-bold">{req.benefit_title || req.benefit_code}</div>
+                                    <div className="text-xs text-gray-500 mt-1">{fmtDate(req.created_at)}</div>
+                                    {req.vehicle_label || req.vehicle_number ? (
+                                      <div className="text-xs text-gray-600 mt-1">
+                                        {req.vehicle_label || req.vehicle_number}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex flex-col gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleReviewClaimRequest(req.id, 'approve')}
+                                      disabled={reviewingClaimRequestId === req.id}
+                                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                    >
+                                      Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleReviewClaimRequest(req.id, 'reject')}
+                                      disabled={reviewingClaimRequestId === req.id}
+                                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                                    >
+                                      Reject
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
                     <h3 className="font-bold text-gray-800">Memberships</h3>
                     {(detail.memberships || []).length === 0 ? (
                       <p className="text-sm text-gray-400">No membership purchased</p>
@@ -2360,23 +2650,71 @@ export default function CustomerInsightsApp() {
                       ))
                     )}
 
-                    <h3 className="font-bold text-gray-800 pt-2">Benefits Used</h3>
-                    {(detail.membership_usage || []).length === 0 ? (
+                    <h3 className="font-bold text-gray-800 pt-2 flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Claim history
+                    </h3>
+                    {(membershipClaimsPanel?.claim_history || []).length === 0 &&
+                    (detail.membership_usage || []).length === 0 ? (
                       <p className="text-sm text-gray-400">No membership benefits used yet</p>
                     ) : (
-                      detail.membership_usage.map((u: any) => (
-                        <div key={u.id} className="rounded-xl border p-3 text-sm flex justify-between gap-3">
-                          <div>
-                            <div className="font-bold">{u.benefit_title || u.benefit_code}</div>
-                            <div className="text-xs text-gray-500">
-                              {u.reference_type || 'USAGE'} · {fmtDate(u.created_at)}
+                      <div className="space-y-2">
+                        {(membershipClaimsPanel?.claim_history?.length
+                          ? membershipClaimsPanel.claim_history
+                          : detail.membership_usage
+                        ).map((h: any) => {
+                          const claimStatus = String(h.claim_status || 'APPROVED').toUpperCase();
+                          const isUsageOnly = !h.claim_status && h.reference_type;
+                          if (isUsageOnly) {
+                            return (
+                              <div key={h.id} className="rounded-xl border p-3 text-sm flex justify-between gap-3">
+                                <div>
+                                  <div className="font-bold">{h.benefit_title || h.benefit_code}</div>
+                                  <div className="text-xs text-gray-500">
+                                    {h.reference_type || 'USAGE'} · {fmtDate(h.created_at)}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div key={h.id} className="rounded-xl border p-3 text-sm">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-bold">{h.benefit_title || h.benefit_code}</div>
+                                  <div className="text-xs text-gray-500 mt-1">{fmtDate(h.created_at)}</div>
+                                  {h.vehicle_label || h.vehicle_number ? (
+                                    <div className="text-xs text-gray-600 mt-1">
+                                      {h.vehicle_label || h.vehicle_number}
+                                    </div>
+                                  ) : null}
+                                  {h.lead_number ? (
+                                    <div className="text-xs font-semibold text-violet-700 mt-1">
+                                      Booking #{h.lead_number}
+                                      {h.lead_status ? ` · ${h.lead_status}` : ''}
+                                    </div>
+                                  ) : null}
+                                </div>
+                                {claimStatus === 'APPROVED' && h.reference_type === 'LEAD' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRevokeClaim(h)}
+                                    disabled={revokingClaimId === h.id}
+                                    className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-60"
+                                  >
+                                    {revokingClaimId === h.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                    )}
+                                    Cancel claim
+                                  </button>
+                                ) : null}
+                              </div>
                             </div>
-                          </div>
-                          {u.used_value != null ? (
-                            <div className="font-extrabold text-violet-700">{inr(Number(u.used_value))}</div>
-                          ) : null}
-                        </div>
-                      ))
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 ) : (

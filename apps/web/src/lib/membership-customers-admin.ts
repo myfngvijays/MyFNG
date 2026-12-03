@@ -1141,6 +1141,85 @@ export async function exportMembershipCustomersCsv(
   return rowsToCsv(csvRows, [...MEMBERSHIP_CUSTOMERS_CSV_COLUMNS]);
 }
 
+export async function buildMembershipBenefitsPanel(
+  supabaseAdmin: any,
+  membership: {
+    id: string;
+    customer_id: string;
+    plan_id: string;
+    starts_at?: string | null;
+    created_at?: string | null;
+    source_lead_id?: string | null;
+    claims_button_override?: unknown;
+  },
+  customerPhone: string,
+) {
+  const [{ benefits, history, pending_requests, claims_unlocked, claims_unlock_message }, allPlanBenefitsRes] =
+    await Promise.all([
+      getMembershipBenefitsStatusForMembership(
+        supabaseAdmin,
+        {
+          id: String(membership.id),
+          customer_id: String(membership.customer_id),
+          plan_id: String(membership.plan_id),
+          starts_at: membership.starts_at,
+          created_at: membership.created_at,
+          source_lead_id: membership.source_lead_id,
+          claims_button_override: membership.claims_button_override,
+        },
+        customerPhone,
+      ),
+      supabaseAdmin
+        .from('membership_benefits')
+        .select('benefit_code, title, max_usage, display_order, active, show_claim_button')
+        .eq('plan_id', membership.plan_id)
+        .eq('active', true)
+        .order('display_order', { ascending: true }),
+    ]);
+
+  const claimableByCode = new Map(
+    (benefits || []).map((b: MembershipBenefitStatus) => [b.benefit_code, b]),
+  );
+
+  const all_benefits = (allPlanBenefitsRes.data || []).map((b: any) => {
+    const code = String(b.benefit_code || '').toUpperCase();
+    const status = claimableByCode.get(code);
+    const maxUsage = status?.max_usage ?? resolveMaxUsage(b);
+    return {
+      benefit_code: code,
+      title: String(b.title || code),
+      show_claim_button: b.show_claim_button === true,
+      max_usage: maxUsage,
+      used_count: status?.used_count ?? 0,
+      remaining: status?.remaining ?? null,
+      pending_count: status?.pending_count ?? 0,
+      approval_pending: status?.approval_pending ?? false,
+      claimable: status?.claimable ?? false,
+      quota_label:
+        maxUsage == null ? null : maxUsage === 1 ? '1×' : maxUsage === 2 ? '2×' : `${maxUsage}×`,
+      status_label: !b.show_claim_button
+        ? 'Info only'
+        : status?.approval_pending
+          ? 'Pending approval'
+          : status?.claimable
+            ? status.remaining == null
+              ? 'Available'
+              : `${status.remaining} left`
+            : maxUsage != null && (status?.used_count ?? 0) >= maxUsage
+              ? 'Fully used'
+              : 'Locked',
+    };
+  });
+
+  return {
+    benefits: all_benefits,
+    claim_history: history as MembershipClaimHistoryItem[],
+    pending_claim_requests: pending_requests || [],
+    claims_unlocked,
+    claims_unlock_message,
+  };
+}
+
 export async function fetchMembershipCustomerDetail(supabaseAdmin: any, membershipId: string) {
   const { data: membership, error } = await supabaseAdmin
     .from('customer_memberships')
@@ -1159,15 +1238,8 @@ export async function fetchMembershipCustomerDetail(supabaseAdmin: any, membersh
   const customerId = String(membership.customer_id);
   const phone = String(membership.customer?.phone || '');
 
-  const [{ benefits, history, pending_requests }, walletSummary, vehiclesRes, servicesByCustomer] = await Promise.all([
-    getMembershipBenefitsStatusForMembership(supabaseAdmin, {
-      id: String(membership.id),
-      customer_id: customerId,
-      plan_id: String(membership.plan_id),
-      starts_at: membership.starts_at,
-      created_at: membership.created_at,
-      source_lead_id: membership.source_lead_id,
-    }, phone),
+  const [benefitsPanel, walletSummary, vehiclesRes, servicesByCustomer] = await Promise.all([
+    buildMembershipBenefitsPanel(supabaseAdmin, membership, phone),
     getWalletSummary(supabaseAdmin, customerId).catch(() => null),
     supabaseAdmin
       .from('customer_vehicles')
@@ -1178,42 +1250,6 @@ export async function fetchMembershipCustomerDetail(supabaseAdmin: any, membersh
       .order('is_default', { ascending: false }),
     fetchServiceBookingsForCustomers(supabaseAdmin, [{ customer_id: customerId, phone }]),
   ]);
-
-  const allPlanBenefitsRes = await supabaseAdmin
-    .from('membership_benefits')
-    .select('benefit_code, title, max_usage, display_order, active, show_claim_button')
-    .eq('plan_id', membership.plan_id)
-    .eq('active', true)
-    .order('display_order', { ascending: true });
-
-  const claimableByCode = new Map(
-    (benefits || []).map((b: MembershipBenefitStatus) => [b.benefit_code, b]),
-  );
-
-  const all_benefits = (allPlanBenefitsRes.data || []).map((b: any) => {
-    const code = String(b.benefit_code || '').toUpperCase();
-    const status = claimableByCode.get(code);
-    return {
-      benefit_code: code,
-      title: String(b.title || code),
-      show_claim_button: b.show_claim_button === true,
-      max_usage: status?.max_usage ?? resolveMaxUsage(b),
-      used_count: status?.used_count ?? 0,
-      remaining: status?.remaining ?? null,
-      pending_count: status?.pending_count ?? 0,
-      approval_pending: status?.approval_pending ?? false,
-      claimable: status?.claimable ?? false,
-      status_label: !b.show_claim_button
-        ? 'Info only'
-        : status?.approval_pending
-          ? 'Pending approval'
-          : status?.claimable
-            ? status.remaining == null
-              ? 'Available'
-              : `${status.remaining} left`
-            : 'Fully used',
-    };
-  });
 
   const primaryVehicle = resolveVehicleDetails(
     membership.primary_vehicle_snapshot,
@@ -1256,10 +1292,12 @@ export async function fetchMembershipCustomerDetail(supabaseAdmin: any, membersh
       : { current_balance: 0, welcome_bonus_expires_at: null },
     vehicles: vehiclesRes.data || [],
     service_bookings: servicesByCustomer.get(customerId) || [],
-    benefits: all_benefits,
-    claim_history: history as MembershipClaimHistoryItem[],
-    pending_claim_requests: pending_requests || [],
-    claimable_benefits: benefits,
+    benefits: benefitsPanel.benefits,
+    claim_history: benefitsPanel.claim_history,
+    pending_claim_requests: benefitsPanel.pending_claim_requests,
+    claims_unlocked: benefitsPanel.claims_unlocked,
+    claims_unlock_message: benefitsPanel.claims_unlock_message,
+    claimable_benefits: benefitsPanel.benefits.filter((b) => b.show_claim_button),
   };
 }
 

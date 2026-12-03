@@ -3,8 +3,8 @@ import {
   filterLeadsForCustomer,
   normalizeCustomerPhone,
 } from '@/lib/customer-service-leads';
-import { pushServiceLeadToTeleCRM } from '@/lib/booking-telecrm-sync';
 import { refundWalletOnBookingCancel } from '@/lib/booking-wallet-refund';
+import { upsertBookingServiceLead } from '@/lib/service-lead-reopen';
 
 export const COMPLETED_SERVICE_LEAD_STATUSES = [
   'COMPLETED',
@@ -502,7 +502,7 @@ export async function validateMembershipClaim(
   benefitCodeInput: string,
   vehicleNumberInput?: string | null,
   allowedPlatesOverride?: Set<string>,
-  opts?: { ignorePendingRequestId?: string | null },
+  opts?: { ignorePendingRequestId?: string | null; adminBypassUnlock?: boolean },
 ): Promise<
   | {
       valid: true;
@@ -530,18 +530,20 @@ export async function validateMembershipClaim(
     .select('phone')
     .eq('id', customerId)
     .maybeSingle();
-  const unlockState = await areMembershipClaimsUnlocked(
-    supabaseAdmin,
-    { id: customerId, phone: customerRow?.phone },
-    membership,
-  );
-  if (!unlockState.unlocked) {
-    return {
-      valid: false,
-      error: unlockState.hiddenByAdmin
-        ? MEMBERSHIP_CLAIMS_HIDDEN_MESSAGE
-        : MEMBERSHIP_CLAIMS_UNLOCK_MESSAGE,
-    };
+  if (!opts?.adminBypassUnlock) {
+    const unlockState = await areMembershipClaimsUnlocked(
+      supabaseAdmin,
+      { id: customerId, phone: customerRow?.phone },
+      membership,
+    );
+    if (!unlockState.unlocked) {
+      return {
+        valid: false,
+        error: unlockState.hiddenByAdmin
+          ? MEMBERSHIP_CLAIMS_HIDDEN_MESSAGE
+          : MEMBERSHIP_CLAIMS_UNLOCK_MESSAGE,
+      };
+    }
   }
 
   const { data: benefit } = await supabaseAdmin
@@ -672,7 +674,9 @@ export async function revokeMembershipBenefitClaim(
 > {
   const { data: usage, error: fetchError } = await supabaseAdmin
     .from('membership_usage')
-    .select('id, customer_id, customer_membership_id, benefit_code, reference_type, reference_id')
+    .select(
+      'id, customer_id, customer_membership_id, benefit_code, reference_type, reference_id, customer:customer_id(phone, full_name)',
+    )
     .eq('id', usageId)
     .maybeSingle();
 
@@ -734,6 +738,43 @@ export async function revokeMembershipBenefitClaim(
   const { error: deleteError } = await supabaseAdmin.from('membership_usage').delete().eq('id', usageId);
   if (deleteError) {
     return { success: false, error: deleteError.message || 'Could not revoke claim.' };
+  }
+
+  const cust = (usage as any).customer;
+  const phone = String(cust?.phone || '').trim();
+  if (phone) {
+    const code = String(usage.benefit_code || '').toUpperCase();
+    let benefitTitle = BENEFIT_SERVICE_LABEL[code] || code;
+    const { data: benefitRow } = await supabaseAdmin
+      .from('membership_benefits')
+      .select('title')
+      .eq('benefit_code', code)
+      .limit(1)
+      .maybeSingle();
+    if (benefitRow?.title) benefitTitle = String(benefitRow.title);
+
+    const { notifyCustomerClaimWhatsApp } = await import('@/lib/membership-claim-approval');
+    let vehicleLabel = 'Your car';
+    if (String(usage.reference_type || '').toUpperCase() === 'LEAD' && usage.reference_id) {
+      const { data: leadRow } = await supabaseAdmin
+        .from('service_leads')
+        .select('vehicle_number, meta')
+        .eq('id', usage.reference_id)
+        .maybeSingle();
+      const meta = parseMembershipClaimMeta(leadRow?.meta);
+      vehicleLabel =
+        meta?.vehicle_label || meta?.vehicle_number || String(leadRow?.vehicle_number || '') || vehicleLabel;
+    }
+
+    void notifyCustomerClaimWhatsApp('membership_claim_rejected', {
+      customerId: String(usage.customer_id),
+      phone,
+      customerName: cust?.full_name,
+      benefitTitle,
+      vehicleLabel,
+    }).catch((err) => {
+      console.error('[membership-claim] cancel WhatsApp failed:', err?.message || err);
+    });
   }
 
   return {
@@ -888,6 +929,11 @@ export async function createAutoMembershipClaimBooking(
   customer: { id: string; phone: string; full_name?: string | null },
   benefitCodeInput: string,
   vehicleHint?: MembershipClaimVehicleHint | null,
+  claimOpts?: {
+    adminBypassUnlock?: boolean;
+    createdFrom?: string;
+    adminUserId?: string | null;
+  },
 ): Promise<
   | {
       success: true;
@@ -925,6 +971,7 @@ export async function createAutoMembershipClaimBooking(
     benefitCodeInput,
     vehicle.vehicle_number,
     candidatePlates,
+    { adminBypassUnlock: claimOpts?.adminBypassUnlock === true },
   );
   if (!validated.valid) {
     return { success: false, error: validated.error };
@@ -945,12 +992,15 @@ export async function createAutoMembershipClaimBooking(
     : null;
   const city = defaultAddress?.city ? String(defaultAddress.city) : null;
 
+  const adminClaim = claimOpts?.adminBypassUnlock === true;
   const membershipClaimMeta = {
     benefit_code: validated.benefitCode,
     benefit_title: validated.benefitTitle,
     vehicle_number: vehicle.vehicle_number,
     vehicle_label: vehicle.vehicle_label,
-    auto_claimed: true,
+    auto_claimed: !adminClaim,
+    admin_claimed: adminClaim,
+    admin_user_id: adminClaim ? claimOpts?.adminUserId || null : null,
   };
 
   const normalizedPhone = normalizeCustomerPhone(customer.phone);
@@ -961,8 +1011,9 @@ export async function createAutoMembershipClaimBooking(
   const serviceLabel =
     BENEFIT_SERVICE_LABEL[validated.benefitCode] || validated.benefitTitle;
   const leadNumber = generateLeadNumber();
+  const bookingSummary = `[Membership Claim] ${validated.benefitTitle} · ${vehicle.vehicle_number}`;
 
-  const leadInsert = {
+  const leadPayload: Record<string, unknown> = {
     lead_number: leadNumber,
     customer_name: customer.full_name || `Customer ${normalizedPhone}`,
     customer_phone: normalizedPhone,
@@ -975,11 +1026,11 @@ export async function createAutoMembershipClaimBooking(
     pickup_address: addressLine,
     pickup_required: true,
     service_type: serviceLabel.slice(0, 100),
-    description: `[Membership Claim] ${validated.benefitTitle} · ${vehicle.vehicle_number}`,
+    description: bookingSummary,
     status: 'NEW',
     lead_type: 'NORMAL',
     lead_source: 'Membership Claim',
-    created_from: 'MOBILE_APP',
+    created_from: claimOpts?.createdFrom || 'MOBILE_APP',
     lead_priority: 'HIGH',
     estimated_amount: 0,
     actual_amount: 0,
@@ -989,14 +1040,21 @@ export async function createAutoMembershipClaimBooking(
     },
   };
 
-  const { data: serviceLead, error: leadError } = await supabaseAdmin
-    .from('service_leads')
-    .insert(leadInsert)
-    .select('id, lead_number, status')
-    .single();
-
-  if (leadError || !serviceLead) {
-    return { success: false, error: leadError?.message || 'Unable to create membership claim booking.' };
+  let serviceLead: { id: string; lead_number: string; status?: string | null };
+  try {
+    const upserted = await upsertBookingServiceLead(supabaseAdmin, {
+      phone: normalizedPhone,
+      leadPayload,
+      bookingSummary,
+    });
+    serviceLead = {
+      id: String(upserted.lead.id),
+      lead_number: String(upserted.lead.lead_number),
+      status: 'NEW',
+    };
+  } catch (leadErr: unknown) {
+    const message = leadErr instanceof Error ? leadErr.message : 'Unable to update membership claim booking.';
+    return { success: false, error: message };
   }
 
   const usageResult = await recordMembershipClaimUsage(supabaseAdmin, {
@@ -1009,7 +1067,6 @@ export async function createAutoMembershipClaimBooking(
   });
 
   if (!usageResult.ok) {
-    await supabaseAdmin.from('service_leads').delete().eq('id', serviceLead.id);
     return {
       success: false,
       error:
@@ -1018,16 +1075,18 @@ export async function createAutoMembershipClaimBooking(
     };
   }
 
-  try {
-    await pushServiceLeadToTeleCRM({ ...leadInsert, ...serviceLead }, supabaseAdmin, {
-      leadTag: 'APP',
-      leadSource: 'Membership Claim',
-      createdFrom: 'MOBILE_APP',
-      systemNote: `Lead Source: Membership Claim · ${validated.benefitTitle}`,
+  if (adminClaim) {
+    const { notifyCustomerClaimWhatsApp } = await import('@/lib/membership-claim-approval');
+    void notifyCustomerClaimWhatsApp('membership_claim_approved', {
+      customerId: customer.id,
+      phone: String(customer.phone || ''),
+      customerName: customer.full_name,
+      benefitTitle: validated.benefitTitle,
+      vehicleLabel: vehicle.vehicle_label || vehicle.vehicle_number,
+      bookingId: String(serviceLead.lead_number || leadNumber),
+    }).catch((err) => {
+      console.error('[membership-claim] admin approve WhatsApp failed:', err?.message || err);
     });
-  } catch (syncErr: unknown) {
-    const message = syncErr instanceof Error ? syncErr.message : String(syncErr);
-    console.error('[membership-claim] TeleCRM sync failed:', message);
   }
 
   return {
