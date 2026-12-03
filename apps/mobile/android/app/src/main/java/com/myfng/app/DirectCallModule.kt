@@ -14,11 +14,13 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.ViewManager
 
 /**
@@ -30,6 +32,10 @@ import com.facebook.react.uimanager.ViewManager
  */
 class DirectCallModule(private val ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
   override fun getName(): String = "MyFNGDirectCall"
+
+  init {
+    CallEndWatcher.bind(ctx)
+  }
 
   @ReactMethod
   fun call(number: String, promise: Promise) {
@@ -98,7 +104,27 @@ object CallEndWatcher {
   private var telephony: TelephonyManager? = null
   private var listener: Any? = null
   private var sawOffhook = false
+  private var offhookAtMs = 0L
+  private var reactCtx: ReactApplicationContext? = null
   private val timeout = Runnable { stop() }
+
+  fun bind(ctx: ReactApplicationContext) {
+    reactCtx = ctx
+  }
+
+  private fun emitCallEnded(durationSec: Int) {
+    val host = reactCtx ?: return
+  if (!host.hasActiveCatalystInstance()) return
+    try {
+      val map = Arguments.createMap()
+      map.putInt("durationSec", durationSec.coerceAtLeast(0))
+      host
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit("MyFNGCallEnded", map)
+    } catch (e: Throwable) {
+      android.util.Log.w("MyFNG", "CallEnded emit failed", e)
+    }
+  }
 
   fun start(app: Context) {
     main.post { startOnMain(app) }
@@ -113,9 +139,19 @@ object CallEndWatcher {
     sawOffhook = false
     val onState: (Int) -> Unit = { state ->
       when (state) {
-        TelephonyManager.CALL_STATE_OFFHOOK -> sawOffhook = true
+        TelephonyManager.CALL_STATE_OFFHOOK -> {
+          sawOffhook = true
+          if (offhookAtMs <= 0L) offhookAtMs = System.currentTimeMillis()
+        }
         TelephonyManager.CALL_STATE_IDLE -> if (sawOffhook) {
+          val durSec =
+            if (offhookAtMs > 0L) {
+              ((System.currentTimeMillis() - offhookAtMs) / 1000L).toInt().coerceAtLeast(0)
+            } else 0
+          offhookAtMs = 0L
+          sawOffhook = false
           stopOnMain()
+          emitCallEnded(durSec)
           // Let the phone app close its in-call screen first.
           main.postDelayed({ bringToFront(app) }, 700)
         }

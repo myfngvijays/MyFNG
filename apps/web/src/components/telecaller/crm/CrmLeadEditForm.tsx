@@ -17,6 +17,7 @@ import {
   SERVICE_DONE_MODE_REQUIRED,
   showServiceDoneModeChoiceUi,
 } from '@/lib/crm/repeatServiceDoneGate';
+import { serviceDoneRequiredFieldsMessage } from '@/lib/crm/serviceDoneRequiredFields';
 import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { mergeAdminStatusChoices } from '@/lib/telecaller/leadDisplayStatus';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
@@ -1572,6 +1573,29 @@ export default function CrmLeadEditForm({
       toast.error(repeatMsg, { duration: 6000 });
       return false;
     }
+    const profileMsg = serviceDoneRequiredFieldsMessage(
+      {
+        customer_name: formData.customer_name,
+        customer_phone: formData.customer_phone,
+        vehicle_number: formData.vehicle_number,
+        vehicle_make: formData.vehicle_make,
+        vehicle_model: formData.vehicle_model,
+        workshop_id: formData.workshop_id,
+        service_type: formData.service_type,
+        service_type_ids: formData.service_types,
+        subservice_ids: formData.service_addons,
+      },
+      {
+        prevResult: (prevMeta as any).last_call_result,
+        nextMeta: nextMeta as Record<string, any>,
+        serviceDoneMode: formData.service_done_mode,
+        serviceDoneReconfirm: formData.service_done_mode === 'restore',
+      },
+    );
+    if (profileMsg) {
+      toast.error(profileMsg, { duration: 7000 });
+      return false;
+    }
     if (
       isServiceDoneActivity(formData.activity_result) &&
       formData.service_done_mode !== 'restore' &&
@@ -1654,7 +1678,11 @@ export default function CrmLeadEditForm({
 
   const handleSubmit = async (e?: React.FormEvent, quiet = false): Promise<boolean> => {
     e?.preventDefault();
-    if (!quiet && !validateForm()) return false;
+    const needsFullValidation =
+      !quiet ||
+      isServiceDoneActivity(formData.activity_result) ||
+      statusSaveRequested.current;
+    if (needsFullValidation && !validateForm()) return false;
     // One save at a time: a status pick saves at once and the 800ms autosave must not double it.
     if (quiet && saveInFlight.current) return false;
     const openedSnap = currentActivitySnap();
@@ -1703,9 +1731,13 @@ export default function CrmLeadEditForm({
             ? `Other · ${resolvedOther}`
             : selectedActivity.label;
       const nextSnap = currentActivitySnap();
-      const prevSnap = activityBase.current;
       const statusLabels = Object.fromEntries(activityOptions.map((option) => [option.id, option.label]));
-      const lines = prevSnap ? await describeLeadActivity(prevSnap, nextSnap, statusLabel, statusLabels) : [];
+      let prevSnap = activityBase.current;
+      if (!prevSnap) {
+        const initialStatus = String(initialActivityOnLoadRef.current || '').trim();
+        prevSnap = { ...nextSnap, ...(initialStatus ? { status: initialStatus } : {}) };
+      }
+      const lines = await describeLeadActivity(prevSnap, nextSnap, statusLabel, statusLabels);
       pendingActivitySnap.current = nextSnap;
       const historyEntry = lines.length
         ? {

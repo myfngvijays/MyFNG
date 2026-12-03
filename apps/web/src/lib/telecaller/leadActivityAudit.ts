@@ -105,6 +105,40 @@ export function publicCrmApiUrl(path: string): string {
   return p.startsWith('http') ? p : `${base}${p.startsWith('/') ? p : `/${p}`}`;
 }
 
+const AUTOCARE_WORKSHOP_LEAD_URL =
+  String(process.env.WORKSHOP_LEAD_API_URL || '').trim() ||
+  'https://www.myfngautocare.com/admin/telecrmapi/workshop-lead.php';
+
+export async function logAutocareServiceDoneActivity(
+  leadId: string,
+  input: {
+    ok: boolean;
+    httpStatus?: number | null;
+    workshopName?: string | null;
+    skipped?: string | null;
+    error?: string | null;
+    actorName?: string | null;
+    actorId?: string | null;
+  },
+): Promise<void> {
+  const skipped = String(input.skipped || '').trim();
+  const workshop = String(input.workshopName || '').trim();
+  const detail = skipped
+    ? `Skipped · ${skipped}`
+    : input.ok
+      ? [`Workshop lead posted`, workshop ? `Workshop: ${workshop}` : null].filter(Boolean).join(' · ')
+      : String(input.error || 'Request failed').trim();
+  await logLeadApiRequestActivity(leadId, {
+    label: 'MyFNG Autocare · Service Done',
+    url: AUTOCARE_WORKSHOP_LEAD_URL,
+    httpStatus: skipped ? 0 : Number(input.httpStatus) || (input.ok ? 200 : 0),
+    ok: Boolean(input.ok && !skipped),
+    detail,
+    by_id: input.actorId || null,
+    by_name: input.actorName || null,
+  });
+}
+
 export async function logLeadApiRequestActivity(
   leadId: string,
   input: {

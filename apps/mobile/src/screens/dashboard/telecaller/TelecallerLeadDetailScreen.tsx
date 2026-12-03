@@ -39,6 +39,7 @@ import {
   showServiceDoneModeChoiceUi,
   SERVICE_DONE_MODE_REQUIRED,
 } from '../../../lib/repeatServiceDoneGate';
+import { serviceDoneRequiredFieldsMessage } from '../../../lib/serviceDoneRequiredFields';
 import { closeLeadFollowUps, crmLeadClosedForFollowUp } from '../../../lib/telecaller/crmFollowUpClose';
 import LeadRecordingBrain from '../../../components/telecaller/LeadRecordingBrain';
 import { parseIds } from '../../../lib/parseIds';
@@ -982,6 +983,33 @@ export default function TelecallerLeadDetailScreen({
       if (!quiet) Alert.alert('Service Done', repeatBlock);
       return false;
     }
+    const profileMsg = serviceDoneRequiredFieldsMessage(
+      {
+        customer_name: editForm.customer_name,
+        customer_phone: editForm.customer_phone,
+        vehicle_number: editForm.vehicle_number,
+        vehicle_make: editForm.vehicle_make,
+        vehicle_model: editForm.vehicle_model,
+        workshop_id: editForm.workshop_id,
+        service_type: editForm.service_type,
+        service_type_ids: editForm.service_types,
+        subservice_ids: editForm.service_addons,
+      },
+      {
+        prevResult: couponMeta.last_call_result,
+        nextMeta: {
+          ...couponMeta,
+          last_call_result: activityData.result,
+          repeat_customer: editForm.repeat_customer,
+        },
+        serviceDoneMode: activityData.serviceDoneMode,
+        serviceDoneReconfirm: activityData.serviceDoneMode === 'restore',
+      },
+    );
+    if (profileMsg) {
+      if (!quiet) Alert.alert('Service Done', profileMsg);
+      return false;
+    }
     saveInFlightRef.current = true;
     setSaving(true);
     if (quiet) setAutoSaveState('saving');
@@ -1110,7 +1138,9 @@ export default function TelecallerLeadDetailScreen({
         }
       }
       if (String(couponMeta.last_call_result || '') !== String(activityData.result || '')) {
-        changeLines.push(`Status set to ${statusLabel}`);
+        const prevId = String(couponMeta.last_call_result || '').trim();
+        const prevLabel = String(couponMeta.last_call_label || '').trim() || prevId.replace(/_/g, ' ');
+        changeLines.unshift(`Status: ${prevLabel || '—'} → ${statusLabel}`);
       }
       const prevRemark = String(couponMeta.telecaller_remarks || '').trim();
       const nextRemark = activityData.notes.trim();
@@ -1483,6 +1513,38 @@ export default function TelecallerLeadDetailScreen({
       Alert.alert('Service Done', repeatBlock);
       return;
     }
+    if (opt.id === 'SERVICE_DONE') {
+      const profileMsg = serviceDoneRequiredFieldsMessage(
+        {
+          customer_name: editForm.customer_name,
+          customer_phone: editForm.customer_phone,
+          vehicle_number: editForm.vehicle_number,
+          vehicle_make: editForm.vehicle_make,
+          vehicle_model: editForm.vehicle_model,
+          workshop_id: editForm.workshop_id,
+          service_type: editForm.service_type,
+          service_type_ids: editForm.service_types,
+          subservice_ids: editForm.service_addons,
+        },
+        {
+          prevResult: prevMeta.last_call_result,
+          nextMeta,
+          serviceDoneMode: activityData.serviceDoneMode,
+          serviceDoneReconfirm: activityData.serviceDoneMode === 'restore',
+        },
+      );
+      if (profileMsg) {
+        Alert.alert('Service Done', profileMsg);
+        return;
+      }
+      if (
+        activityData.serviceDoneMode !== 'restore' &&
+        !String(activityData.serviceDate || '').trim()
+      ) {
+        Alert.alert('Missing info', 'Select service done date');
+        return;
+      }
+    }
     setStatusSaving(true);
     setEditing(true);
     activityTouchedRef.current = true;
@@ -1508,6 +1570,10 @@ export default function TelecallerLeadDetailScreen({
       setEditForm((prev) => ({ ...prev, pickup_required: true }));
     }
     setShowStatusMenu(false);
+    const prevStatusLabel =
+      String(prevMeta.last_call_label || '').trim() ||
+      statusOptions.find((r) => r.id === String(prevMeta.last_call_result || '').toUpperCase())?.label ||
+      'Fresh';
     try {
       await apiFetch(`/api/telecaller/leads/${leadId}`, {
         method: 'PATCH',
@@ -1517,6 +1583,14 @@ export default function TelecallerLeadDetailScreen({
           status: opt.lead_status || undefined,
           pickup_required: opt.id === 'BOOKING_CONFIRMED' ? true : undefined,
           coupon_meta: nextMeta,
+          history_entry:
+            String(prevMeta.last_call_result || '').toUpperCase() !== String(opt.id || '').toUpperCase()
+              ? {
+                  status: opt.id,
+                  previous_label: prevStatusLabel,
+                  summary: `Status: ${prevStatusLabel} → ${statusLabel}`,
+                }
+              : undefined,
           ...(activityData.serviceDoneMode === 'restore'
             ? { service_done_reconfirm: true, service_done_mode: 'restore' }
             : activityData.serviceDoneMode === 'new_visit'

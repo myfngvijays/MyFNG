@@ -559,6 +559,8 @@ type RunOpts = {
   manual: boolean;
   sinceMs?: number;
   uploadCap?: number;
+  /** After web→phone click-to-call, attach upload to this CRM call log. */
+  callLogId?: string;
   onProgress?: (p: Partial<RecordingSyncProgress>) => void;
 };
 
@@ -793,6 +795,7 @@ export async function syncPhoneRecordings(opts: RunOpts = { manual: false }): Pr
       } as unknown as Blob);
       form.append('phone', phonesInName(name)[0]);
       form.append('recorded_at', String(file.recordedAt));
+      if (opts.callLogId) form.append('call_log_id', opts.callLogId);
       try {
         const res = await apiFetch<{ status?: string; reason?: string; error?: string }>(
           '/api/telecaller/calls/device-recording',
@@ -852,13 +855,19 @@ let listeners = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
 let appStateSub: { remove: () => void } | null = null;
 let bgRunning = false;
-let manualJob: { sinceMs?: number; windowLabel?: string; uploadCap?: number } | null = null;
+let manualJob: {
+  sinceMs?: number;
+  windowLabel?: string;
+  uploadCap?: number;
+  callLogId?: string;
+} | null = null;
 
 async function runBackgroundSync(
   manual: boolean,
   sinceMs?: number,
   windowLabel?: string,
   uploadCap?: number,
+  callLogId?: string,
 ) {
   if (bgRunning) return;
   bgRunning = true;
@@ -885,6 +894,7 @@ async function runBackgroundSync(
       manual,
       sinceMs: manual ? sinceMs : undefined,
       uploadCap,
+      callLogId: manual ? callLogId : undefined,
       onProgress: (patch) => {
         live = { ...live, ...patch };
         if (manual) emitProgress(live);
@@ -929,20 +939,43 @@ async function runBackgroundSync(
       if (manualJob) {
         const job = manualJob;
         manualJob = null;
-        void runBackgroundSync(true, job.sinceMs, job.windowLabel, job.uploadCap);
+        void runBackgroundSync(true, job.sinceMs, job.windowLabel, job.uploadCap, job.callLogId);
       }
     }
   }
 }
 
 /** Queue a manual sync — UI stays responsive; progress via subscribeRecordingSyncProgress. */
-export function queueManualRecordingSync(opts: { sinceMs?: number; windowLabel?: string; uploadCap?: number }) {
+export function queueManualRecordingSync(opts: {
+  sinceMs?: number;
+  windowLabel?: string;
+  uploadCap?: number;
+  callLogId?: string;
+}) {
   if (bgRunning) {
     manualJob = opts;
     return 'queued' as const;
   }
-  void runBackgroundSync(true, opts.sinceMs, opts.windowLabel, opts.uploadCap);
+  void runBackgroundSync(true, opts.sinceMs, opts.windowLabel, opts.uploadCap, opts.callLogId);
   return 'started' as const;
+}
+
+/** Pull newest file from Recordings/Call and attach to the CRM call log (no Smartflo). */
+export function queuePostCallRecordingSync(opts: { callLogId?: string; phone?: string } = {}) {
+  const callLogId = String(opts.callLogId || '').trim();
+  const kick = (delayMs: number) => {
+    setTimeout(() => {
+      queueManualRecordingSync({
+        sinceMs: 30 * 60 * 1000,
+        windowLabel: callLogId ? 'After click-to-call' : 'After phone call',
+        uploadCap: 6,
+        callLogId: callLogId || undefined,
+      });
+    }, delayMs);
+  };
+  kick(3500);
+  kick(18_000);
+  kick(50_000);
 }
 
 export function isRecordingSyncRunning() {

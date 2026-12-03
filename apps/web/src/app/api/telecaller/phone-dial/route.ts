@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { resolveUserProfile } from '@/lib/telecaller/resolveUserProfile';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
-
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
@@ -85,8 +84,48 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}));
   const id = String(body?.id || '').trim();
   const action = String(body?.action || '').toLowerCase();
-  if (!id || (action !== 'ack' && action !== 'cancel')) {
-    return NextResponse.json({ error: 'id and action are required' }, { status: 400 });
+  if (!id || !['ack', 'cancel', 'complete'].includes(action)) {
+    return NextResponse.json({ error: 'id and action (ack|cancel|complete) are required' }, { status: 400 });
+  }
+
+  if (action === 'complete') {
+    const durationSec = Math.max(0, Math.round(Number(body?.duration_sec || 0)));
+    const forcedStatus = String(body?.call_status || '').trim().toUpperCase();
+    const callStatus =
+      forcedStatus === 'ANSWERED' || forcedStatus === 'NO_ANSWER' || forcedStatus === 'MISSED'
+        ? forcedStatus
+        : durationSec > 0
+          ? 'ANSWERED'
+          : 'NO_ANSWER';
+    const { data: row, error: loadErr } = await supabaseAdmin
+      .from('telecaller_call_logs')
+      .select('id, lead_id, call_status, call_duration')
+      .eq('id', id)
+      .eq('telecaller_id', profileId)
+      .maybeSingle();
+    if (loadErr || !row?.id) {
+      return NextResponse.json({ error: loadErr?.message || 'Call log not found' }, { status: 404 });
+    }
+    const { data } = await supabaseAdmin
+      .from('telecaller_call_logs')
+      .update({
+        call_status: callStatus,
+        call_duration: durationSec > 0 ? durationSec : (row as any).call_duration,
+        notes:
+          durationSec > 0
+            ? `[Phone dial] Connected · ${durationSec}s talk`
+            : '[Phone dial] Ended · no talk time',
+      })
+      .eq('id', id)
+      .eq('telecaller_id', profileId)
+      .select('id, lead_id, call_status, call_duration')
+      .maybeSingle();
+    return NextResponse.json({
+      success: true,
+      updated: Boolean(data?.id),
+      status: (data as any)?.call_status || callStatus,
+      duration: (data as any)?.call_duration ?? durationSec,
+    });
   }
 
   const nextStatus = action === 'ack' ? 'RINGING' : 'CANCELLED';

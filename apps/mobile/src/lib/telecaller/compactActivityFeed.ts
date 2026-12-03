@@ -82,11 +82,21 @@ export function compactCallSummary(input: {
   let statusText = connected
     ? 'CONNECTED'
     : (fromNotes || outcome || statusUp || 'CALL').replace(/_/g, ' ').toUpperCase();
-  if (/phone dial|dial/i.test(title) && (!Number.isFinite(durNum) || durNum <= 0)) {
+  const noteBody = stripDispositionPrefix(String(input.notes || ''));
+  const dialStub =
+    /\[phone dial\]/i.test(String(input.notes || '')) &&
+    (!Number.isFinite(durNum) || durNum <= 0) &&
+    ['DEVICE_PENDING', 'RINGING', 'CANCELLED', ''].includes(statusUp);
+  if (dialStub) {
+    statusText = 'DIAL OPENED';
+  } else if (/phone dial|dial/i.test(title) && (!Number.isFinite(durNum) || durNum <= 0)) {
     statusText = statusText === 'CALL' ? 'DIAL' : statusText;
   }
-  const noteBody = stripDispositionPrefix(String(input.notes || ''));
-  const noteText = noteBody ? clipFeedText(noteBody, 42) : '(Note not added)';
+  const noteText = dialStub
+    ? 'Dial pad — connected call nahi'
+    : noteBody
+      ? clipFeedText(noteBody, 42)
+      : '(Note not added)';
   return {
     duration: compactCallDuration(input.duration),
     statusText,
@@ -107,11 +117,28 @@ export function compactWhatsappPreview(body: string | null | undefined, title: s
   return clipFeedText(raw, 48);
 }
 
-export function compactGenericLine(title: string, body?: string | null): string {
+function rowHasStatusTransition(title: string, body?: string | null): boolean {
+  const blob = `${title}\n${body || ''}`;
+  return /^status\s*:/im.test(blob) || /^status changed from\b/im.test(blob) || /\bstatus\s*·\s*.+→/i.test(blob);
+}
+
+function activityHeadlineBrief(title: string): string {
   const t = String(title || '').trim();
+  if (/^status\s*:/i.test(t)) return clipFeedText(t.replace(/^status\s*:\s*/i, 'Status · '), 58);
+  if (/^status changed from\b/i.test(t)) return clipFeedText(t.replace(/^status changed from\s*/i, 'Status · '), 58);
+  return t;
+}
+
+export function compactGenericLine(title: string, body?: string | null): string {
+  const rawTitle = String(title || '').trim();
+  const t = activityHeadlineBrief(rawTitle);
   const b = String(body || '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (b && !b.startsWith('[')) return clipFeedText(b.length > t.length ? b : `${t} · ${b}`, 58);
+  if (rowHasStatusTransition(rawTitle, body)) {
+    if (b && t !== b) return clipFeedText(`${t} · ${b}`, 88);
+    return clipFeedText(t, 58);
+  }
+  if (b && !b.startsWith('[') && t !== b) return clipFeedText(`${t} · ${b}`, 88);
   return clipFeedText(t, 58);
 }

@@ -94,17 +94,38 @@ export function workshopBillAwaitingFields(
   };
 }
 
+function strId(v: unknown) {
+  return String(v ?? '').trim();
+}
+
+/** Service Done + workshop changed on lead → push updated workshop to myfngautocare. */
+export function serviceDoneWorkshopChanged(
+  prevLead: Record<string, any> | null | undefined,
+  nextLead: Record<string, any>,
+  meta: Record<string, any>,
+): boolean {
+  if (!priorWorkshopApiSent(meta)) return false;
+  const nextWs = strId(nextLead.workshop_id);
+  if (!nextWs) return false;
+  const prevWs = strId(prevLead?.workshop_id);
+  const sentWs = strId(meta.service_done_api_workshop_id);
+  if (prevWs && prevWs !== nextWs) return true;
+  if (sentWs && sentWs !== nextWs) return true;
+  return false;
+}
+
 export function needsServiceDoneApiSend(
   prevResult: unknown,
   nextResult: unknown,
   meta: Record<string, any>,
   lead: Record<string, any>,
-  opts?: { skipServiceDoneApi?: boolean },
+  opts?: { skipServiceDoneApi?: boolean; prevLead?: Record<string, any> | null },
 ): boolean {
   if (opts?.skipServiceDoneApi || isServiceDoneReconfirmOnly(meta)) return false;
   const next = normalizeCrmResult(nextResult);
   if (next !== 'SERVICE_DONE') return false;
   const prev = normalizeCrmResult(prevResult);
+  if (serviceDoneWorkshopChanged(opts?.prevLead, lead, meta)) return true;
   if (prev !== 'SERVICE_DONE') return true;
   return isReServiceDoneSend(prev, next, lead, meta);
 }

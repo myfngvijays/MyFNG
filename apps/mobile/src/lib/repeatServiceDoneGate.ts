@@ -6,6 +6,24 @@ export const REPEAT_REQUIRED_FOR_SERVICE_DONE =
 export const SERVICE_DONE_MODE_REQUIRED =
   'Pehle service ho chuki hai — "Purana Service Done restore" ya "Nayi service (Repeat)" select karein.';
 
+export function isServiceDoneResult(value: unknown): boolean {
+  const v = String(value || '').trim().toUpperCase();
+  return v === 'SERVICE_DONE' || v === 'COMPLETED';
+}
+
+export function isTruthyReconfirm(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  const raw = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
+export function isServiceDoneReconfirmOnly(meta: Record<string, any> | null | undefined): boolean {
+  if (!meta || typeof meta !== 'object') return false;
+  return isTruthyReconfirm(meta.service_done_reconfirm);
+}
+
 function truthyRepeat(value: unknown): boolean {
   if (value === true || value === 1) return true;
   const raw = String(value ?? '')

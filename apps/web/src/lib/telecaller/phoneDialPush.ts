@@ -182,14 +182,15 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
     const agentName = await resolveTelecallerDisplayName(supabaseAdmin, input.telecallerId);
     const ok = pushed || Boolean(callLogId);
     void logLeadApiRequestActivity(leadId, {
+      label: 'Click-to-call · dial request',
       url: publicCrmApiUrl('/api/telecaller/click-to-call'),
       httpStatus: ok ? 200 : token ? 502 : 409,
       ok,
       detail: input.alreadyDialed
-        ? 'Call placed from Partner app (SIM dial)'
+        ? 'Partner app dial pad opened — connected call tab log alag dikhega'
         : pushed
-          ? `Sent to Partner app · ${to}`
-          : 'Waiting for Partner app',
+          ? `Sent to Partner app · ${to} — green call button dabne par hi baat connect hoti hai`
+          : 'Waiting for Partner app — abhi connected call nahi',
       by_id: input.telecallerId,
       by_name: agentName || null,
     }).catch(() => undefined);

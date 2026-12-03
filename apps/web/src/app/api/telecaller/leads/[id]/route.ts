@@ -3,6 +3,7 @@ import {
   applyServiceDoneReconfirm,
   repeatServiceDoneGateMessageAsync,
 } from '@/lib/crm/repeatServiceDoneGate';
+import { bodyPatchForServiceDoneCheck } from '@/lib/crm/serviceDoneRequiredFields';
 import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
@@ -26,6 +27,11 @@ import {
 } from '@/lib/telecaller/bookingWonSheet';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
 import { leadStatusChangeAllowed } from '@/lib/telecaller/leadStatusTransition';
+import {
+  crmDispositionDisplayLabel,
+  crmStatusTransitionSummary,
+  prependStatusTransitionLine,
+} from '@/lib/telecaller/dispositionActivity';
 
 const LEAD_SELECT_FULL =
   'id, lead_number, status, customer_name, customer_phone, customer_id, vehicle_number, vehicle_make, vehicle_model, vehicle_variant, service_type, service_type_ids, subservice_ids, estimated_amount, discount_amount, coupon_code, preferred_slot_start, preferred_slot_end, pickup_required, pickup_address, customer_address, city, city_id, pincode, workshop_id, coupon_meta';
@@ -146,6 +152,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       const gateMsg = await repeatServiceDoneGateMessageAsync(db, existingLead as any, prevMeta, nextMetaDraft, {
         service_done_reconfirm: Boolean(body?.service_done_reconfirm),
         service_done_mode: String(body?.service_done_mode || ''),
+        leadPatch: bodyPatchForServiceDoneCheck(body),
       });
       if (gateMsg) return NextResponse.json({ error: gateMsg }, { status: 400 });
       const reconfirmApplied = applyServiceDoneReconfirm(prevMeta as Record<string, any>, nextMetaDraft);
@@ -171,22 +178,46 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           ...hist,
         ].slice(0, 50);
       }
-      // Optional activity line (e.g. "Booking confirmed → In Service" from the Booking Confirmed list).
-      if (body?.history_entry && typeof body.history_entry === 'object') {
-        const prevHistory = Array.isArray((prevMeta as any).profile_history) ? (prevMeta as any).profile_history : [];
-        nextMeta.profile_history = [
-          {
-            at: new Date().toISOString(),
-            summary: String(body.history_entry.summary || '').slice(0, 500),
-            remark: null,
-            status: String(body.history_entry.status || nextMeta.last_call_result || ''),
-            previous_label: String(body.history_entry.previous_label || '') || undefined,
-            by: String(userProfile?.full_name || '').trim() || undefined,
-          },
-          ...prevHistory,
-        ].slice(0, 50);
-      }
       const nowIso = new Date().toISOString();
+      const editorName = String(userProfile?.full_name || '').trim() || null;
+      const prevHistory = Array.isArray((prevMeta as any).profile_history)
+        ? (prevMeta as any).profile_history
+        : [];
+      const statusTransition = crmStatusTransitionSummary(
+        (prevMeta as any).last_call_result,
+        nextMeta.last_call_result,
+        (prevMeta as any).last_call_label,
+        nextMeta.last_call_label,
+      );
+      if (statusTransition || (body?.history_entry && typeof body.history_entry === 'object')) {
+        const clientSummary =
+          body?.history_entry && typeof body.history_entry === 'object'
+            ? String(body.history_entry.summary || '').trim()
+            : '';
+        const summary = prependStatusTransitionLine(clientSummary, statusTransition).slice(0, 500);
+        if (summary) {
+          nextMeta.profile_history = [
+            {
+              at: nowIso,
+              summary,
+              remark: null,
+              status: String(
+                (body?.history_entry as any)?.status || nextMeta.last_call_result || '',
+              ),
+              previous_label:
+                String((body?.history_entry as any)?.previous_label || '').trim() ||
+                crmDispositionDisplayLabel(
+                  (prevMeta as any).last_call_result,
+                  (prevMeta as any).last_call_label,
+                ),
+              event: 'FIELDS',
+              by: editorName || undefined,
+              by_name: editorName || undefined,
+            },
+            ...prevHistory,
+          ].slice(0, 50);
+        }
+      }
       const patch: Record<string, unknown> = {
         coupon_meta: nextMeta,
         updated_at: nowIso,
@@ -227,7 +258,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         (prevMeta as any).last_call_result,
         nextMeta.last_call_result,
         String(userProfile?.full_name || '').trim() || null,
-        { skipServiceDoneApi },
+        { skipServiceDoneApi, prevLead: existingLead as Record<string, any> },
       );
       let whatsapp: { sent?: boolean; skipped?: boolean; skipReason?: string } | null = null;
       const nextCall = String(nextMeta.last_call_result || '').toUpperCase();
@@ -667,6 +698,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       {
         service_done_reconfirm: Boolean(body?.service_done_reconfirm),
         service_done_mode: String(body?.service_done_mode || ''),
+        leadPatch: bodyPatchForServiceDoneCheck(body),
       },
     );
     if (fullSaveGate) return NextResponse.json({ error: fullSaveGate }, { status: 400 });
@@ -978,6 +1010,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (update.coupon_meta && typeof update.coupon_meta === 'object') {
       queueLeadStatusApis(db, leadId, prevCall, nextCall, String(userProfile?.full_name || '').trim() || null, {
         skipServiceDoneApi,
+        prevLead: existingLead as Record<string, any>,
       });
     }
 

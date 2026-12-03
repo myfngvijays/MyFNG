@@ -1,4 +1,8 @@
 import { attachRepeatCustomerFlags, importedRepeatChecked } from '@/lib/crm/repeatCustomer';
+import {
+  leadRowForServiceDoneCheck,
+  serviceDoneRequiredFieldsMessage,
+} from '@/lib/crm/serviceDoneRequiredFields';
 import { resolveCanonicalServiceDoneYmd } from '@/lib/crm/serviceVisits';
 
 export const REPEAT_REQUIRED_FOR_SERVICE_DONE =
@@ -68,6 +72,8 @@ type GateInput = {
   /** User picked restore (no autocare). */
   serviceDoneReconfirm?: boolean;
   serviceDoneMode?: string;
+  /** Merged from PATCH body (workshop, car, packages…) for Service Done validation. */
+  leadPatch?: Record<string, any>;
 };
 
 export function repeatRequiredBeforeServiceDone(input: GateInput): boolean {
@@ -115,6 +121,14 @@ export function repeatServiceDoneGateMessage(input: GateInput): string | null {
     return null;
   }
 
+  const profileMsg = serviceDoneRequiredFieldsMessage(leadRowForServiceDoneCheck(input.lead, input.leadPatch), {
+    prevResult: input.prevMeta?.last_call_result,
+    nextMeta: input.nextMeta,
+    serviceDoneMode: input.serviceDoneMode,
+    serviceDoneReconfirm: input.serviceDoneReconfirm,
+  });
+  if (profileMsg) return profileMsg;
+
   return repeatRequiredBeforeServiceDone(input) ? REPEAT_REQUIRED_FOR_SERVICE_DONE : null;
 }
 
@@ -141,7 +155,11 @@ export async function repeatServiceDoneGateMessageAsync(
   lead: Record<string, any>,
   prevMeta: Record<string, any>,
   nextMeta: Record<string, any>,
-  extra?: { service_done_reconfirm?: boolean; service_done_mode?: string },
+  extra?: {
+    service_done_reconfirm?: boolean;
+    service_done_mode?: string;
+    leadPatch?: Record<string, any>;
+  },
 ): Promise<string | null> {
   if (!isServiceDoneResult(nextMeta.last_call_result)) return null;
 
@@ -151,6 +169,7 @@ export async function repeatServiceDoneGateMessageAsync(
     nextMeta,
     serviceDoneReconfirm: extra?.service_done_reconfirm,
     serviceDoneMode: extra?.service_done_mode,
+    leadPatch: extra?.leadPatch,
   };
 
   if (extra?.service_done_reconfirm || isServiceDoneReconfirmOnly(nextMeta)) {

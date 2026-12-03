@@ -187,11 +187,18 @@ export default function LeadTimelinePanel({
 
   useEffect(() => {
     const onDial = () => {
-      window.setTimeout(() => void loadTasks(), 1200);
+      window.setTimeout(() => {
+        void loadTasks();
+        void loadCalls();
+      }, 1200);
+      window.setTimeout(() => {
+        void loadTasks();
+        void loadCalls();
+      }, 8000);
     };
     window.addEventListener(PHONE_DIAL_EVENT, onDial);
     return () => window.removeEventListener(PHONE_DIAL_EVENT, onDial);
-  }, [loadTasks]);
+  }, [loadTasks, loadCalls]);
 
   useEffect(() => {
     if (!openTaskSignal) return;
@@ -264,15 +271,21 @@ export default function LeadTimelinePanel({
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  const statusChangeLine = fieldLines.find((line) => /^status:/i.test(line)) || '';
+  const statusChangeLine =
+    fieldLines.find((line) => /^status:/i.test(line) || /^status changed from\b/i.test(line)) || '';
   const detailLines = fieldLines.filter((line) => line !== statusChangeLine);
   const statusTransition = statusChangeLine.replace(/^status:\s*/i, '');
+  const pinnedStatusTitle = statusChangeLine
+    ? statusChangeLine
+    : statusTransition
+      ? `Status: ${statusTransition}`
+      : `Lead updated · ${pinnedStatusLabel}`;
   const pinnedStatusRow = pinnedStatusLabel
     ? {
         id: `disp-pinned-${leadId}`,
         kind: 'system' as const,
         at: pinnedStatusAt || new Date().toISOString(),
-        title: statusTransition || `Lead updated · ${pinnedStatusLabel}`,
+        title: pinnedStatusTitle,
         body: [
           ...detailLines,
           latestRemark &&

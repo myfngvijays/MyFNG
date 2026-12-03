@@ -5,10 +5,12 @@ import {
   alreadySentThisServiceVisit,
   becameServiceDone,
   needsServiceDoneApiSend,
+  priorWorkshopApiSent,
   serviceDoneVisitKey,
   workshopBillAwaitingFields,
 } from '@/lib/crm/serviceDoneResend';
 import { hasApiTemplate, normalizeCrmResult, runApiTemplatesForStatusChange } from '@/lib/crm/apiTemplates';
+import { logAutocareServiceDoneActivity } from '@/lib/telecaller/leadActivityAudit';
 
 /**
  * Lead marked "Service Done" → POST it to the workshop-leads panel on the website
@@ -128,15 +130,44 @@ export async function sendServiceDoneToWorkshopPanel(
 
   const meta: Record<string, any> =
     lead.coupon_meta && typeof lead.coupon_meta === 'object' ? { ...lead.coupon_meta } : {};
+  const logAutocare = async (patch: Parameters<typeof logAutocareServiceDoneActivity>[1]) => {
+    const wsName =
+      patch.workshopName ||
+      (lead.workshop_id
+        ? String(
+            (
+              await db.from('workshops').select('name').eq('id', lead.workshop_id).maybeSingle()
+            ).data?.name || '',
+          ).trim()
+        : '');
+    void logAutocareServiceDoneActivity(leadId, {
+      ...patch,
+      workshopName: wsName || patch.workshopName || null,
+      actorId: String(lead.assigned_telecaller_id || '').trim() || null,
+    }).catch(() => undefined);
+  };
+
   if (!isServiceDoneResult(meta.last_call_result) && !isServiceDoneResult(lead.status)) {
+    await logAutocare({ ok: false, skipped: 'lead is not Service Done', actorName: opts.actorName || null });
     return { ok: false, skipped: 'lead is not Service Done' };
   }
   const allowResend = allowAnotherServiceDoneApi(lead, meta);
-  if (allowResend && alreadySentThisServiceVisit(meta)) {
+  const workshopResend =
+    priorWorkshopApiSent(meta) &&
+    str(lead.workshop_id) &&
+    str(meta.service_done_api_workshop_id) &&
+    str(lead.workshop_id) !== str(meta.service_done_api_workshop_id);
+  if (allowResend && alreadySentThisServiceVisit(meta) && !workshopResend) {
+    await logAutocare({
+      ok: true,
+      skipped: 'already sent for this service date',
+      actorName: opts.actorName || null,
+    });
     return { ok: true, skipped: 'already sent for this service date' };
   }
   const lastSent = Date.parse(str(meta.service_done_api_at));
   if (!allowResend && Number.isFinite(lastSent) && Date.now() - lastSent < DEDUPE_MS) {
+    await logAutocare({ ok: true, skipped: 'already sent', actorName: opts.actorName || null });
     return { ok: true, skipped: 'already sent' };
   }
 
@@ -192,11 +223,20 @@ export async function sendServiceDoneToWorkshopPanel(
       freshMeta.service_done_api_sent_at = nowIso;
       const vk = serviceDoneVisitKey(freshMeta);
       if (vk) freshMeta.service_done_api_visit_at = vk;
+      if (str(lead.workshop_id)) freshMeta.service_done_api_workshop_id = str(lead.workshop_id);
     }
     await db.from('service_leads').update({ coupon_meta: freshMeta }).eq('id', leadId);
   } catch {
     /* stamp is best-effort */
   }
+
+  await logAutocare({
+    ok: result.ok,
+    httpStatus: result.status,
+    workshopName: ws?.data?.name || null,
+    error: result.error || null,
+    actorName: opts.actorName || null,
+  });
 
   if (!result.ok) console.warn('[service-done webhook] failed', leadId, result.error);
   return result;
@@ -214,7 +254,7 @@ export function queueLeadStatusApis(
   prevResult: unknown,
   nextResult: unknown,
   actorName?: string | null,
-  opts?: { skipServiceDoneApi?: boolean },
+  opts?: { skipServiceDoneApi?: boolean; prevLead?: Record<string, any> | null },
 ) {
   const prev = normalizeCrmResult(prevResult);
   const next = normalizeCrmResult(nextResult);

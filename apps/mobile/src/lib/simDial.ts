@@ -19,6 +19,8 @@ let lastOpenedLeadId = '';
 let lastDialAt = 0;
 let lastDialedPhone = '';
 let lastDialedPhoneAt = 0;
+let lastSimCallLogId = '';
+let lastSimCallLeadId = '';
 let lastPushPhone = '';
 let lastPushAt = 0;
 /** Web Call while Partner app was in background — open dial pad once the app is active. */
@@ -146,6 +148,8 @@ async function openPartnerDialLead(
     }
     showDialLead(leadId);
     if (callLogId) {
+      lastSimCallLogId = callLogId;
+      lastSimCallLeadId = leadId;
       await markDialHandled(callLogId, leadId);
       void ackDial(callLogId);
     }
@@ -247,6 +251,8 @@ export async function handleSimDialPush(
       requestOpenCrmLead(leadId);
     }
     if (callLogId) {
+      lastSimCallLogId = callLogId;
+      lastSimCallLeadId = leadId;
       await markDialHandled(callLogId, leadId);
       await ackDial(callLogId);
     }
@@ -260,11 +266,36 @@ export async function handleSimDialPush(
   }
 }
 
+export async function completeSimCallLog(durationSec: number): Promise<void> {
+  const callLogId = String(lastSimCallLogId || '').trim();
+  if (!callLogId) return;
+  lastSimCallLogId = '';
+  const sec = Math.max(0, Math.round(Number(durationSec) || 0));
+  const dialedPhone = lastDialedPhone;
+  try {
+    const { apiFetch } = require('./api') as typeof import('./api');
+    await apiFetch('/api/telecaller/phone-dial', {
+      method: 'POST',
+      body: JSON.stringify({ id: callLogId, action: 'complete', duration_sec: sec }),
+    });
+  } catch {
+    /* best effort */
+  }
+  try {
+    const { queuePostCallRecordingSync } = require('./callRecordingSync') as typeof import('./callRecordingSync');
+    queuePostCallRecordingSync({ callLogId, phone: dialedPhone });
+  } catch {
+    /* best effort */
+  }
+}
+
 /** After returning from the phone app, reopen the same CRM lead without redialing. */
-export function ensureCrmLeadAfterPhoneCall(): void {
+export function ensureCrmLeadAfterPhoneCall(durationSec?: number): void {
   if (AppState.currentState !== 'active') return;
   noteCrmReturnedFromPhoneApp();
-  const id = String(lastOpenedLeadId || '').trim();
+  const sec = Math.max(0, Math.round(Number(durationSec) || 0));
+  if (lastSimCallLogId) void completeSimCallLog(sec);
+  const id = String(lastOpenedLeadId || lastSimCallLeadId || '').trim();
   if (!id || Date.now() - lastDialAt < 3000) return;
   lastOpenedLeadId = '';
   requestOpenCrmLead(id);

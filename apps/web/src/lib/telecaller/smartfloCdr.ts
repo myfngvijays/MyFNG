@@ -848,6 +848,9 @@ async function findOrAttachCallLog(input: {
       const notes = String(r.notes || '');
       return (
         st === 'RINGING' ||
+        st === 'DEVICE_PENDING' ||
+        notes.includes('[Phone dial]') ||
+        notes.includes('Phone dial') ||
         notes.includes('Dial initiated') ||
         notes.includes('Number dial') ||
         notes.includes('Auto-dial')
@@ -890,11 +893,13 @@ async function findOrAttachCallLog(input: {
         patch.call_status = 'NO_ANSWER';
       }
       if (
-        String(hit.notes || '').includes('Dial initiated') ||
-        String(hit.notes || '').includes('Auto-dial') ||
-        String(hit.notes || '').includes('Number dial')
+        /\[phone dial\]|phone dial|dial initiated|auto-dial|number dial/i.test(String(hit.notes || ''))
       ) {
-        patch.notes = recordingUrl ? 'Recording synced' : 'Call synced from Smartflo CDR';
+        patch.notes = recordingUrl
+          ? '[Phone dial] Recording synced from Smartflo'
+          : duration != null && duration > 0
+            ? `[Phone dial] Talk time synced · ${duration}s`
+            : 'Call synced from Smartflo CDR';
       }
       await db.from('telecaller_call_logs').update(patch).eq('id', hit.id);
       return {

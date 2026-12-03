@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Alert, AppState, Platform } from 'react-native';
+import { Alert, AppState, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiFetch } from '../../lib/api';
 import { getAppVariant } from '../../config/appVariant';
@@ -52,6 +52,17 @@ async function setUpAndroidCalling() {
 export default function PhoneDialWatcher() {
   useEffect(() => {
     void setUpAndroidCalling();
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const mod = NativeModules.MyFNGDirectCall as { addListener?: unknown } | undefined;
+    if (!mod) return;
+    const emitter = new NativeEventEmitter(mod as any);
+    const sub = emitter.addListener('MyFNGCallEnded', (payload: { durationSec?: number }) => {
+      ensureCrmLeadAfterPhoneCall(Number(payload?.durationSec || 0));
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {

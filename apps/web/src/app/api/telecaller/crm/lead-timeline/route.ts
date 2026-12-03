@@ -8,6 +8,7 @@ import {
   ADMIN_CRM_STATUS_OPTIONS,
   resolveAdminCrmStatusId,
 } from '@/lib/telecaller/leadDisplayStatus';
+import { isCrmStatusTransitionLine } from '@/lib/telecaller/dispositionActivity';
 import { detachForeignDidRecordingsForLead, detachForeignDidRecordingsThrottled, healSmartfloRecordingForLead } from '@/lib/telecaller/smartfloCdr';
 import { crmLeadIsLost, followUpAutoClosed } from '@/lib/telecaller/crmFollowUpClose';
 import {
@@ -214,7 +215,7 @@ export async function GET(request: NextRequest) {
           supabaseAdmin
             .from('telecaller_call_logs')
             .select(
-              'id, lead_id, call_status, call_duration, outcome, notes, created_at, telecaller_id, call_recording_url, telecaller:telecaller_id(full_name)',
+              'id, lead_id, call_status, call_duration, outcome, notes, created_at, telecaller_id, call_recording_url, smartflo_call_id, telecaller:telecaller_id(full_name)',
             )
             .in('lead_id', relatedLeadIds)
             .order('created_at', { ascending: false })
@@ -359,28 +360,43 @@ export async function GET(request: NextRequest) {
 
     for (const log of callsRes.data || []) {
       const note = String((log as any).notes || '');
-      const label = note.match(/^\[([^\]]+)\]/)?.[1] || String((log as any).call_status || 'Call');
+      const rawStatus = String((log as any).call_status || '').toUpperCase();
+      const label = note.match(/^\[([^\]]+)\]/)?.[1] || rawStatus || 'Call';
       const dur = (log as any).call_duration;
+      const durNum = dur != null && Number.isFinite(Number(dur)) ? Number(dur) : 0;
+      const recUrl = String((log as any).call_recording_url || '').trim();
+      const hasRec = Boolean(recUrl);
+      const isDialStub =
+        durNum <= 0 &&
+        !hasRec &&
+        /\[phone dial\]/i.test(note) &&
+        (rawStatus === 'DEVICE_PENDING' ||
+          rawStatus === 'RINGING' ||
+          rawStatus === 'CANCELLED' ||
+          rawStatus === 'NO_ANSWER');
       const durLabel =
         dur != null && Number.isFinite(Number(dur))
           ? Number(dur) >= 60
             ? `${Math.floor(Number(dur) / 60)}m ${Number(dur) % 60}s`
             : `${Number(dur)}s`
           : null;
-      const recUrl = String((log as any).call_recording_url || '').trim();
-      const hasRec = Boolean(recUrl);
       const callLeadId = String((log as any).lead_id || leadId);
       const otherLeadNo = callLeadId !== leadId ? leadNumberById.get(callLeadId) : '';
+      const title = isDialStub
+        ? ['Click-to-call · dial opened (no talk)', otherLeadNo ? `#${otherLeadNo}` : null]
+            .filter(Boolean)
+            .join(' · ')
+        : [
+            durLabel ? `Call · ${label} · ${durLabel}` : `Call · ${label}`,
+            otherLeadNo ? `#${otherLeadNo}` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ');
       items.push({
         id: `call-${(log as any).id}`,
-        kind: 'call',
+        kind: isDialStub ? 'system' : 'call',
         at: String((log as any).created_at),
-        title: [
-          durLabel ? `Call · ${label} · ${durLabel}` : `Call · ${label}`,
-          otherLeadNo ? `#${otherLeadNo}` : null,
-        ]
-          .filter(Boolean)
-          .join(' · '),
+        title,
         body: note || null,
         meta: {
           call_log_id: (log as any).id,
@@ -650,7 +666,7 @@ export async function GET(request: NextRequest) {
         .split('\n')
         .map((line: string) => line.trim())
         .filter(Boolean);
-      const statusLine = summaryLines.find((line) => /^status\b/i.test(line)) || '';
+      const statusLine = summaryLines.find((line) => isCrmStatusTransitionLine(line)) || '';
       const detailLines = summaryLines.filter((line) => line !== statusLine);
       const isFieldLog = event === 'FIELDS' || String(h.summary || '').includes('→');
       const histBody = isFieldLog
