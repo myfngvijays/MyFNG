@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -27,8 +28,6 @@ import {
   type RecordingFolder,
   type RecordingSyncHistoryRow,
   type RecordingSyncProgress,
-  RECORDING_OFFICIAL_HOURS_IST,
-  RECORDING_AUTO_INTERVAL_MS,
 } from '../../lib/callRecordingSync';
 import { isFsRecordingUri } from '../../lib/callRecordingSafNative';
 
@@ -120,38 +119,46 @@ export default function CallRecordingCard() {
   const [toast, setToast] = useState('');
   const [, setTick] = useState(0);
 
-  const verifyFolder = (row: RecordingFolder | null) => {
+  const verifyFolder = (row: RecordingFolder | null, quick = true) => {
     if (!row?.uri || !IS_ANDROID) {
       setFolderCheck(null);
       return;
     }
-    void checkRecordingFolder(row.uri).then(setFolderCheck);
+    void checkRecordingFolder(row.uri, { quick }).then(setFolderCheck);
   };
 
-  useEffect(() => {
-    let alive = true;
+  const refreshFolder = useCallback(() => {
     void loadRecordingFolder()
       .then((row) => {
-        if (!alive) return;
         setFolder(row);
         verifyFolder(row);
         const fs = String(row?.fsPath || (row?.uri?.startsWith('fs:') ? row.uri.slice(3) : ''));
         if (fs) setPathDraft(fs.replace(/^\/storage\/emulated\/0\/?/, ''));
       })
-      .catch(() => alive && setFolder(null));
+      .catch(() => {
+        /* keep last folder on screen — readFolder still has path */
+      });
+  }, []);
+
+  useEffect(() => {
+    refreshFolder();
     void loadRecordingSyncHistory().then((rows) => {
-      if (!alive) return;
       setHistory(rows);
       setHistoryLoaded(true);
     });
     const unsubHistory = subscribeRecordingSyncHistory(setHistory);
     const unsubProgress = subscribeRecordingSyncProgress(setProgress);
     return () => {
-      alive = false;
       unsubHistory();
       unsubProgress();
     };
-  }, []);
+  }, [refreshFolder]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshFolder();
+    }, [refreshFolder]),
+  );
 
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 15000);
@@ -199,7 +206,8 @@ export default function CallRecordingCard() {
       if (next) {
         setFolder(next);
         verifyFolder(next);
-        setToast('Folder saved ✓');
+        setFolderCheck({ ok: true, audio: -1 });
+        setToast('Folder save ✓ — neeche time chun kar SYNC dabayein');
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Could not open the folder picker';
@@ -219,13 +227,21 @@ export default function CallRecordingCard() {
       setToast('Call recording sync sirf Android phone par chalta hai.');
       return;
     }
-    if (!folderCheck?.ok) {
+    if (!folder?.uri) {
       setToast('Pehle Recording folder select karein (Internal storage → Recordings → Call).');
+      return;
+    }
+    if (folderCheck && !folderCheck.ok) {
+      setToast(folderCheck.error || 'Folder access dubara chunein — Change folder dabayein.');
       return;
     }
     const label = windowLabel();
     const state = queueManualRecordingSync({ sinceMs: windowMs(), windowLabel: label });
-    setToast(state === 'queued' ? `Ek sync chal raha hai — uske baad ${label} wala chalega.` : `Sync started (${label})`);
+    setToast(
+      state === 'queued'
+        ? `Auto sync chal raha hai — khatam hote hi “${label}” wala sync start hoga.`
+        : `Sync shuru — ${label}`,
+    );
   };
 
   const lastRun = history[0];
@@ -265,7 +281,9 @@ export default function CallRecordingCard() {
           {folderName && folderCheck ? (
             folderCheck.ok ? (
               <Text style={styles.folderOk}>
-                ✓ Access OK · {folderCheck.audio} recording{folderCheck.audio === 1 ? '' : 's'} in folder
+                {folderCheck.audio < 0
+                  ? '✓ Folder save ho gaya — auto sync band; neeche SYNC se upload karein'
+                  : `✓ Access OK · ${folderCheck.audio} recording${folderCheck.audio === 1 ? '' : 's'} in folder`}
               </Text>
             ) : (
               <Text style={styles.folderErr}>
@@ -333,9 +351,12 @@ export default function CallRecordingCard() {
             <Ionicons name="chevron-down" size={16} color="#64748B" />
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.syncBtn, (running || !IS_ANDROID || !folderCheck?.ok) && styles.btnOff]}
+            style={[
+              styles.syncBtn,
+              (running || !IS_ANDROID || !folder?.uri || (folderCheck != null && !folderCheck.ok)) && styles.btnOff,
+            ]}
             onPress={runSync}
-            disabled={running || !IS_ANDROID || !folderCheck?.ok}
+            disabled={running || !IS_ANDROID || !folder?.uri || (folderCheck != null && !folderCheck.ok)}
           >
             {running ? <ActivityIndicator color="#fff" /> : <Text style={styles.syncBtnText}>SYNC</Text>}
           </TouchableOpacity>
@@ -415,8 +436,7 @@ export default function CallRecordingCard() {
             : `Last synced: ${lastRun ? agoLabel(lastRun.at) : '—'}`}
         </Text>
         <Text style={styles.autoDailyHint}>
-          Auto sync: har {Math.round(RECORDING_AUTO_INTERVAL_MS / 60_000)} min ({RECORDING_OFFICIAL_HOURS_IST} IST, app
-          open). 7pm–9am band — subah 9 baje app khulte hi raat / subah ki calls catch-up.
+          Folder save hone ke baad auto sync band rehta hai. Sirf upar time range chun kar SYNC dabayein.
         </Text>
       </View>
 

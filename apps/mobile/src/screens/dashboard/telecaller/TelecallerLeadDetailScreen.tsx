@@ -4667,7 +4667,11 @@ export default function TelecallerLeadDetailScreen({
               return (
                 <View
                   key={item.id}
-                  style={[styles.actRow, index === list.length - 1 && styles.actRowLast]}
+                  style={[
+                    styles.actRow,
+                    item.kind === 'call' && styles.actRowCall,
+                    index === list.length - 1 && styles.actRowLast,
+                  ]}
                 >
                   <View style={[styles.actDot, { backgroundColor: activityAccent(item) }]} />
                   <View style={styles.actCopy}>
@@ -6886,6 +6890,13 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#E6EDF5',
+  },
+  actRowCall: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    marginHorizontal: -4,
+    borderBottomColor: '#A7F3D0',
   },
   actRowLast: { borderBottomWidth: 0, marginBottom: 0, paddingBottom: 0 },
   actDot: { width: 7, height: 7, borderRadius: 4 },

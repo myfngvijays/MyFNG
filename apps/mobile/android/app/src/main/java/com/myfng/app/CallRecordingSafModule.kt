@@ -145,6 +145,43 @@ class CallRecordingSafModule(private val ctx: ReactApplicationContext) :
     promise.resolve(out)
   }
 
+  /** Permission + phone storage only — no recursive scan (picker ke turant baad fast). */
+  @ReactMethod
+  fun checkFolderQuick(treeUriStr: String, promise: Promise) {
+    val out: WritableMap = Arguments.createMap()
+    val treeUri = parseTreeUri(treeUriStr)
+    if (treeUri == null) {
+      out.putBoolean("ok", false)
+      out.putInt("audio", 0)
+      out.putString("error", "Galat folder URI — dobara select karein.")
+      promise.resolve(out)
+      return
+    }
+    if (!isPhoneStorage(treeUri)) {
+      out.putBoolean("ok", false)
+      out.putInt("audio", 0)
+      out.putString(
+        "error",
+        "Ye phone ka folder nahi hai. Phone memory → Recordings → Call chunein, Google Drive nahi.",
+      )
+      promise.resolve(out)
+      return
+    }
+    if (!hasPersistedRead(treeUri)) {
+      out.putBoolean("ok", false)
+      out.putInt("audio", 0)
+      out.putString(
+        "error",
+        "Folder ki permission nahi mili. Use this folder → Allow dabayein.",
+      )
+      promise.resolve(out)
+      return
+    }
+    out.putBoolean("ok", true)
+    out.putInt("audio", -1)
+    promise.resolve(out)
+  }
+
   @ReactMethod
   fun checkFolder(treeUriStr: String, promise: Promise) {
     val out: WritableMap = Arguments.createMap()

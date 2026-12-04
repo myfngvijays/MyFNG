@@ -100,6 +100,42 @@ async function requireCrmUser(request: NextRequest) {
   };
 }
 
+/** Ek hi dial attempt ke liye timeout/cancel + retry stubs — sirf latest dikhao. */
+function collapsePhoneDialCallLogs(rows: any[]): any[] {
+  if (!rows.length) return rows;
+  const sorted = [...rows].sort(
+    (a, b) => Date.parse(String(b.created_at || '')) - Date.parse(String(a.created_at || '')),
+  );
+  const keep = new Set(sorted.map((r) => String(r.id)));
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i];
+    if (!/\[phone dial\]/i.test(String(a.notes || ''))) continue;
+    if (!keep.has(String(a.id))) continue;
+    const aTs = Date.parse(String(a.created_at || ''));
+    for (let j = i + 1; j < sorted.length; j++) {
+      const b = sorted[j];
+      const bId = String(b.id);
+      if (!keep.has(bId)) continue;
+      if (String(a.lead_id || '') !== String(b.lead_id || '')) continue;
+      if (String(a.telecaller_id || '') !== String(b.telecaller_id || '')) continue;
+      if (!/\[phone dial\]/i.test(String(b.notes || ''))) continue;
+      const bTs = Date.parse(String(b.created_at || ''));
+      if (!Number.isFinite(aTs) || !Number.isFinite(bTs)) continue;
+      if (Math.abs(aTs - bTs) > 120_000) continue;
+      keep.delete(bId);
+    }
+  }
+  return sorted.filter((r) => keep.has(String(r.id)));
+}
+
+function statusTransitionKey(line: string): string {
+  return String(line || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/[·\n]/)[0];
+}
+
 /**
  * GET /api/telecaller/crm/lead-timeline?lead_id=
  * Activity History + Tasks (TeleCRM-style). Also consolidates same-phone duplicate leads.
@@ -358,7 +394,8 @@ export async function GET(request: NextRequest) {
       meta: { status: (lead as any).status },
     });
 
-    for (const log of callsRes.data || []) {
+    const callRows = collapsePhoneDialCallLogs(callsRes.data || []);
+    for (const log of callRows) {
       const note = String((log as any).notes || '');
       const rawStatus = String((log as any).call_status || '').toUpperCase();
       const label = note.match(/^\[([^\]]+)\]/)?.[1] || rawStatus || 'Call';
@@ -366,35 +403,33 @@ export async function GET(request: NextRequest) {
       const durNum = dur != null && Number.isFinite(Number(dur)) ? Number(dur) : 0;
       const recUrl = String((log as any).call_recording_url || '').trim();
       const hasRec = Boolean(recUrl);
+      const phoneDialNote = /\[phone dial\]/i.test(note);
       const isDialStub =
         durNum <= 0 &&
         !hasRec &&
-        /\[phone dial\]/i.test(note) &&
+        phoneDialNote &&
         (rawStatus === 'DEVICE_PENDING' ||
           rawStatus === 'RINGING' ||
           rawStatus === 'CANCELLED' ||
-          rawStatus === 'NO_ANSWER');
+          rawStatus === 'NO_ANSWER' ||
+          rawStatus === 'MISSED');
+      const durSeconds = dur != null && Number.isFinite(Number(dur)) ? Number(dur) : 0;
       const durLabel =
-        dur != null && Number.isFinite(Number(dur))
-          ? Number(dur) >= 60
-            ? `${Math.floor(Number(dur) / 60)}m ${Number(dur) % 60}s`
-            : `${Number(dur)}s`
-          : null;
+        durSeconds >= 60
+          ? `${Math.floor(durSeconds / 60)}m ${durSeconds % 60}s`
+          : `${durSeconds}s`;
       const callLeadId = String((log as any).lead_id || leadId);
       const otherLeadNo = callLeadId !== leadId ? leadNumberById.get(callLeadId) : '';
-      const title = isDialStub
-        ? ['Click-to-call · dial opened (no talk)', otherLeadNo ? `#${otherLeadNo}` : null]
-            .filter(Boolean)
-            .join(' · ')
-        : [
-            durLabel ? `Call · ${label} · ${durLabel}` : `Call · ${label}`,
-            otherLeadNo ? `#${otherLeadNo}` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ');
+      const title = [
+        isDialStub ? 'Outbound call' : `Call · ${label}`,
+        durLabel,
+        otherLeadNo ? `#${otherLeadNo}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       items.push({
         id: `call-${(log as any).id}`,
-        kind: isDialStub ? 'system' : 'call',
+        kind: 'call',
         at: String((log as any).created_at),
         title,
         body: note || null,
@@ -403,7 +438,8 @@ export async function GET(request: NextRequest) {
           lead_id: callLeadId,
           call_status: (log as any).call_status,
           outcome: (log as any).outcome,
-          duration: (log as any).call_duration,
+          duration: durSeconds,
+          dial_stub: isDialStub,
           // Telecallers may play via proxy; never expose Smartflo CDN URL for download
           has_call_recording: hasRec,
           call_recording_url: gate.roleCode === 'TELECALLER' ? null : recUrl || null,
@@ -556,6 +592,15 @@ export async function GET(request: NextRequest) {
       to_name: String(t.to?.full_name || '').trim(),
     }));
 
+    const transferAtMs = transferRows
+      .map((t) => Date.parse(t.created_at))
+      .filter((ms) => Number.isFinite(ms));
+    const nearLeadTransfer = (at: string, windowMs = 8_000) => {
+      const ms = Date.parse(at);
+      if (!Number.isFinite(ms) || !transferAtMs.length) return false;
+      return transferAtMs.some((t) => Math.abs(t - ms) <= windowMs);
+    };
+
     for (const t of transferRes.data || []) {
       const fromName = String((t as any).from?.full_name || 'Telecaller').trim();
       const toName = String((t as any).to?.full_name || 'Telecaller').trim();
@@ -603,6 +648,16 @@ export async function GET(request: NextRequest) {
 
     const hist = Array.isArray(meta.profile_history) ? meta.profile_history : [];
     const histMergeIds = new Set<string>();
+    const seenStatusTransition = new Map<string, number>();
+    const phoneDialNear = (at: string) => {
+      const t = Date.parse(at);
+      if (!Number.isFinite(t)) return false;
+      return callRows.some((log: any) => {
+        if (!/\[phone dial\]/i.test(String(log.notes || ''))) return false;
+        const lt = Date.parse(String(log.created_at || ''));
+        return Number.isFinite(lt) && Math.abs(lt - t) <= 120_000;
+      });
+    };
     for (let i = 0; i < hist.length; i++) {
       const h = hist[i] || {};
       const at = String(h.at || '').trim();
@@ -631,6 +686,15 @@ export async function GET(request: NextRequest) {
         continue;
       }
       const isMerge = event === 'PHONE_DUPLICATE_MERGED';
+      if (event === 'LEAD_ASSIGNED' && nearLeadTransfer(at)) {
+        continue;
+      }
+      if (event === 'API_REQUEST') {
+        const apiHay = String(h.summary || '');
+        if (/click-to-call\s*·\s*dial request/i.test(apiHay) && phoneDialNear(at)) {
+          continue;
+        }
+      }
       if (event === 'LEADTAG' || event === 'API_REQUEST' || event === 'LEAD_ASSIGNED') {
         const summary = String(h.summary || '');
         const summaryLines = summary
@@ -661,12 +725,30 @@ export async function GET(request: NextRequest) {
         continue;
       }
       if (isMerge && h.previous_label) histMergeIds.add(String(h.previous_label));
+      const summaryForSkip = String(h.summary || '');
+      if (
+        nearLeadTransfer(at) &&
+        /\bupdated\b/i.test(summaryForSkip) &&
+        event !== 'FIELDS' &&
+        !String(h.summary || '').includes('→')
+      ) {
+        continue;
+      }
       const statusLabel = friendlyPipelineStatus(h.status || h.previous_status);
       const summaryLines = String(h.summary || '')
         .split('\n')
         .map((line: string) => line.trim())
         .filter(Boolean);
       const statusLine = summaryLines.find((line) => isCrmStatusTransitionLine(line)) || '';
+      if (statusLine) {
+        const key = statusTransitionKey(statusLine);
+        const ts = Date.parse(at);
+        const prev = seenStatusTransition.get(key);
+        if (key && prev != null && Number.isFinite(ts) && Math.abs(ts - prev) < 20_000) {
+          continue;
+        }
+        if (key && Number.isFinite(ts)) seenStatusTransition.set(key, ts);
+      }
       const detailLines = summaryLines.filter((line) => line !== statusLine);
       const isFieldLog = event === 'FIELDS' || String(h.summary || '').includes('→');
       const histBody = isFieldLog

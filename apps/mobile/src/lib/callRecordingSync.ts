@@ -2,11 +2,12 @@ import { AppState, Platform, PermissionsAndroid } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import { apiFetch } from './api';
-import { crmPollsPaused } from './crmPollPause';
+import { crmPollsPaused, pauseCrmPollsForMs } from './crmPollPause';
 import {
   nativeCallRecordingSafAvailable,
   nativeCheckFsPath,
   nativeCheckRecordingFolder,
+  nativeCheckRecordingFolderQuick,
   nativeListAudioEntries,
   nativeListAudioFromFsPath,
   nativeListAudioFromFsPathSince,
@@ -319,14 +320,22 @@ export async function loadRecordingFolder() {
   }
   if (!row?.uri) return null;
   if (Platform.OS === 'android') {
-    let accessOk = await folderAccessOk(row.uri);
-    if (!accessOk) {
-      await new Promise((r) => setTimeout(r, 500));
-      accessOk = await folderAccessOk(row.uri);
-    }
-    if (!accessOk) {
+    const cloud = !isPhoneStorageFolder(row.uri);
+    if (cloud) {
       await AsyncStorage.removeItem(STORE_KEY);
       return null;
+    }
+    // Sync / folder picker ke dauran doosri list/read check ko fail mat karo — saved path mat hatao.
+    const busy = bgRunning || isRecordingFolderPickerBusy();
+    if (!busy) {
+      let accessOk = await folderAccessOk(row.uri);
+      if (!accessOk) {
+        await new Promise((r) => setTimeout(r, 500));
+        accessOk = await folderAccessOk(row.uri);
+      }
+      if (!accessOk) {
+        return row;
+      }
     }
   }
   if (local?.uri !== row.uri) {
@@ -350,7 +359,7 @@ export async function saveRecordingFolderFromPath(input: string) {
     const t = trimmed.replace(/^internal storage[/\s]+/i, '').replace(/^\/+/, '');
     abs = t.startsWith('storage/') ? `/${t}` : `/storage/emulated/0/${t}`;
   }
-  const verify = await checkRecordingFolder(`fs:${abs}`);
+  const verify = await checkRecordingFolder(`fs:${abs}`, { quick: true });
   if (!verify.ok) {
     throw new Error(
       verify.error ||
@@ -365,6 +374,7 @@ export async function saveRecordingFolderFromPath(input: string) {
     autoSince: Date.now(),
   };
   await AsyncStorage.setItem(STORE_KEY, JSON.stringify(next));
+  await noteRecordingFolderSaved();
   void apiFetch('/api/telecaller/profile/recording-path', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -398,11 +408,45 @@ export async function saveRecordingFolder(uri: string) {
 
 let pickerOpenSince = 0;
 let pickerClosedAt = 0;
+let pickerCooldownUntil = 0;
+const MANUAL_SYNC_ONLY_KEY = 'myfng.telecaller.recordingManualSyncOnly';
+let recordingManualSyncOnly = false;
+const PICKER_COOLDOWN_MS = 3 * 60 * 1000;
 
-/** True while the Android folder picker is open, and a few seconds after it closes. */
+async function hydrateRecordingSyncPrefs() {
+  if (!recordingManualSyncOnly) {
+    try {
+      recordingManualSyncOnly = (await AsyncStorage.getItem(MANUAL_SYNC_ONLY_KEY)) === '1';
+    } catch {
+      recordingManualSyncOnly = false;
+    }
+  }
+  return recordingManualSyncOnly;
+}
+
+/** Folder pick / path save ke baad auto sync band — sirf neeche manual Sync. */
+export async function noteRecordingFolderSaved() {
+  recordingManualSyncOnly = true;
+  try {
+    await AsyncStorage.setItem(MANUAL_SYNC_ONLY_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function isRecordingAutoSyncPausedAsync() {
+  await hydrateRecordingSyncPrefs();
+  return recordingManualSyncOnly || isRecordingFolderPickerBusy() || pickerCooldownUntil > Date.now();
+}
+
+export function isRecordingAutoSyncPaused() {
+  return recordingManualSyncOnly || isRecordingFolderPickerBusy() || pickerCooldownUntil > Date.now();
+}
+
+/** True while the Android folder picker is open, and a few minutes after it closes. */
 export function isRecordingFolderPickerBusy() {
   if (pickerOpenSince) return true;
-  return pickerClosedAt > 0 && Date.now() - pickerClosedAt < 6000;
+  return pickerClosedAt > 0 && Date.now() - pickerClosedAt < PICKER_COOLDOWN_MS;
 }
 
 const SUGGESTED_FOLDER = 'Recordings/Call';
@@ -432,6 +476,7 @@ export async function pickRecordingFolder() {
     throw new Error('Call recording sync sirf Android phone par chalta hai.');
   }
   pickerOpenSince = Date.now();
+  pauseCrmPollsForMs(PICKER_COOLDOWN_MS + 60_000);
   try {
     let directoryUri: string | null = null;
     if (nativeCallRecordingSafAvailable()) {
@@ -448,22 +493,8 @@ export async function pickRecordingFolder() {
     if (!isPhoneStorageFolder(directoryUri)) {
       throw new Error(NOT_PHONE_FOLDER_MESSAGE);
     }
-    const verify = await checkRecordingFolder(directoryUri);
-    if (!verify.ok) {
-      throw new Error(
-        verify.error ||
-          'Folder padh nahi paa rahe. Internal storage → Recordings → Call chunein, phir Allow dabayein.',
-      );
-    }
-    if (verify.audio === 0) {
-      const fsSaved = await trySamsungFsRecordingFallback();
-      if (fsSaved) return fsSaved;
-    }
     const saved = await saveRecordingFolder(directoryUri);
-    if (verify.audio === 0) {
-      saved.label = `${saved.label || 'Recording folder'} · picker mein 0 dikhi — Save path try karein (Recordings/Call)`;
-      await AsyncStorage.setItem(STORE_KEY, JSON.stringify(saved));
-    }
+    await noteRecordingFolderSaved();
     return saved;
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : '';
@@ -474,14 +505,30 @@ export async function pickRecordingFolder() {
   } finally {
     pickerOpenSince = 0;
     pickerClosedAt = Date.now();
+    pickerCooldownUntil = Date.now() + PICKER_COOLDOWN_MS;
   }
 }
 
-/** Reads the chosen folder now — confirms Android still allows access and counts audio files. */
-export async function checkRecordingFolder(uri: string): Promise<{ ok: boolean; audio: number; error?: string }> {
+/** Reads the chosen folder — `quick` skips full recursive scan (fast after folder pick). */
+export async function checkRecordingFolder(
+  uri: string,
+  opts?: { quick?: boolean },
+): Promise<{ ok: boolean; audio: number; error?: string }> {
   if (Platform.OS !== 'android') return { ok: false, audio: 0, error: 'Android only' };
+  const quick = Boolean(opts?.quick);
   if (isFsRecordingUri(uri)) {
     const path = fsPathFromRecordingUri(uri);
+    if (quick) {
+      try {
+        const info = await FileSystem.getInfoAsync(path);
+        if (info.exists && info.isDirectory) return { ok: true, audio: -1 };
+        return { ok: false, audio: 0, error: 'Folder path galat hai.' };
+      } catch {
+        const native = await nativeCheckFsPath(path);
+        if (native?.ok) return { ok: true, audio: -1 };
+        return { ok: false, audio: 0, error: native?.error || 'Folder path check fail.' };
+      }
+    }
     const native = await nativeCheckFsPath(path);
     if (native) return native;
     return { ok: false, audio: 0, error: 'Folder path check fail — path save dobara karein.' };
@@ -489,7 +536,9 @@ export async function checkRecordingFolder(uri: string): Promise<{ ok: boolean; 
   const tree = normalizeSafTreeUri(uri);
   if (!isPhoneStorageFolder(tree)) return { ok: false, audio: 0, error: NOT_PHONE_FOLDER_MESSAGE };
   if (nativeCallRecordingSafAvailable()) {
-    const native = await nativeCheckRecordingFolder(tree);
+    const native = quick
+      ? await nativeCheckRecordingFolderQuick(tree)
+      : await nativeCheckRecordingFolder(tree);
     if (native) return native;
   }
   try {
@@ -605,6 +654,7 @@ function isOfficialRecordingSyncHours() {
 
 /** First open each IST day after 9am — picks up 7pm–9am calls missed overnight. */
 async function maybeRunMorningCatchUp() {
+  if (await isRecordingAutoSyncPausedAsync()) return;
   if (Platform.OS !== 'android' || !isOfficialRecordingSyncHours()) return;
   const p = istParts();
   const dateKey = `${p.year}-${p.month}-${p.day}`;
@@ -622,6 +672,7 @@ async function maybeRunMorningCatchUp() {
 
 /** Every 30 min during 9am–7pm IST while the app is running (7pm–9am = no auto sync). */
 async function maybeRunScheduledAutoSync(allowSoonAfterForeground = false) {
+  if (await isRecordingAutoSyncPausedAsync()) return;
   if (crmPollsPaused()) return;
   if (Platform.OS !== 'android' || !isOfficialRecordingSyncHours()) return;
   const folder = await readFolder();
@@ -869,6 +920,7 @@ async function runBackgroundSync(
   uploadCap?: number,
   callLogId?: string,
 ) {
+  if (!manual && (await isRecordingAutoSyncPausedAsync())) return;
   if (bgRunning) return;
   bgRunning = true;
   const startedAt = Date.now();
@@ -956,6 +1008,10 @@ export function queueManualRecordingSync(opts: {
     manualJob = opts;
     return 'queued' as const;
   }
+  if (manualJob) {
+    manualJob = opts;
+    return 'queued' as const;
+  }
   void runBackgroundSync(true, opts.sinceMs, opts.windowLabel, opts.uploadCap, opts.callLogId);
   return 'started' as const;
 }
@@ -965,6 +1021,7 @@ export function queuePostCallRecordingSync(opts: { callLogId?: string; phone?: s
   const callLogId = String(opts.callLogId || '').trim();
   const kick = (delayMs: number) => {
     setTimeout(() => {
+      if (isRecordingAutoSyncPaused()) return;
       queueManualRecordingSync({
         sinceMs: 30 * 60 * 1000,
         windowLabel: callLogId ? 'After click-to-call' : 'After phone call',
@@ -985,6 +1042,7 @@ export function isRecordingSyncRunning() {
 export function startPhoneRecordingAutoSync() {
   listeners += 1;
   if (Platform.OS === 'android' && !timer) {
+    void hydrateRecordingSyncPrefs();
     void maybeRunMorningCatchUp();
     void maybeRunScheduledAutoSync(true);
     timer = setInterval(() => {

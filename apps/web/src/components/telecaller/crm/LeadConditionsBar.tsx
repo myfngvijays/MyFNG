@@ -126,12 +126,21 @@ function summarize(c: LeadCondition, options: Options): { title: string; detail:
       if (x.by) bits.push(`for ${nameOf('telecallers', x.by)}`);
       break;
     case 'assignee_change':
-      bits.push(not ? 'Never transferred' : 'Transferred');
-      if (x.to) bits.push(`to ${nameOf('telecallers', x.to)}`);
+      bits.push(not ? 'Never reassigned' : 'Reassigned');
+      if (x.from_user) bits.push(`from ${nameOf('telecallers', x.from_user)}`);
+      if (x.to) bits.push(`→ ${nameOf('telecallers', x.to)}`);
       break;
     case 'status_change':
-      bits.push(not ? 'never' : 'was');
-      bits.push(labelsOf(c.values, options.statuses || []) || '—');
+      if (x.mode === 'transition') {
+        const st = options.statuses || [];
+        const fromL = st.find((o) => o.value === x.from_status)?.label || x.from_status;
+        const toL = st.find((o) => o.value === x.to_status)?.label || x.to_status;
+        bits.push(not ? 'No change' : 'Changed');
+        bits.push(`${fromL || 'Any'} → ${toL || '—'}`);
+      } else {
+        bits.push(not ? 'never' : 'was');
+        bits.push(labelsOf(c.values, options.statuses || []) || '—');
+      }
       break;
     case 'lead_merged':
       bits.push(not ? 'No merge' : 'Has merged duplicates');
@@ -142,7 +151,11 @@ function summarize(c: LeadCondition, options: Options): { title: string; detail:
       if (x.result) bits.push(x.result === 'ok' ? 'success' : 'failed');
       break;
   }
-  if (['call', 'whatsapp', 'task', 'assignee_change', 'custom_api'].includes(c.key) && c.preset && c.preset !== 'any') {
+  if (
+    ['call', 'whatsapp', 'task', 'assignee_change', 'status_change', 'custom_api'].includes(c.key) &&
+    c.preset &&
+    c.preset !== 'any'
+  ) {
     bits.push(presetLabel(c));
   }
   return { title: act?.label || c.key, detail: bits.filter(Boolean).join(' · ') };
@@ -152,9 +165,11 @@ function defaultCondition(key: string): LeadCondition {
   const field = FIELD_BY_KEY.get(key);
   if (field) {
     const op = opsForField(field.type)[0].value;
-    return { id: newConditionId(), key, op, preset: field.type === 'date' ? 'last7' : undefined, values: [], extra: {} };
+    return { id: newConditionId(), key, op, preset: field.type === 'date' ? 'any' : undefined, values: [], extra: {} };
   }
-  return { id: newConditionId(), key, op: 'has', preset: 'any', values: [], extra: {} };
+  const preset = key === 'assignee_change' || key === 'status_change' ? 'today' : 'any';
+  const extra: Record<string, string> = key === 'status_change' ? { mode: 'ever' } : {};
+  return { id: newConditionId(), key, op: 'has', preset, values: [], extra };
 }
 
 export default function LeadConditionsBar({
@@ -508,7 +523,7 @@ function ConditionEditor({
       <div>
         <span className={labelCls}>{label}</span>
         <select className={inputCls} value={c.preset || 'any'} onChange={(e) => set({ preset: e.target.value })}>
-          {DATE_PRESETS.filter((d) => (field ? d.value !== 'any' : true)).map((d) => (
+          {DATE_PRESETS.map((d) => (
             <option key={d.value} value={d.value}>
               {d.label}
             </option>
@@ -633,21 +648,54 @@ function ConditionEditor({
         break;
       case 'assignee_change':
         body = (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {hasNot('Transferred', 'Never transferred')}
-            {selectExtra('Transferred to', 'to', telecallers, 'Anyone')}
-            {dateBlock('Transfer date')}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {hasNot('Was reassigned', 'Never reassigned')}
+            {selectExtra('From', 'from_user', telecallers, 'Anyone')}
+            {selectExtra('To', 'to', telecallers, 'Anyone')}
+            {dateBlock('When')}
           </div>
         );
         break;
-      case 'status_change':
+      case 'status_change': {
+        const mode = c.extra?.mode === 'transition' ? 'transition' : 'ever';
+        const statusOpts = options.statuses || [];
         body = (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[200px_minmax(0,1fr)]">
-            {hasNot('Was ever in', 'Was never in')}
-            <OptionChecklist options={options.statuses || []} values={c.values || []} onChange={(values) => set({ values })} />
+          <div className="space-y-3">
+            <div>
+              <span className={labelCls}>Filter type</span>
+              <div className="inline-flex rounded-lg border border-slate-200 p-0.5">
+                {[
+                  { v: 'ever', l: 'Ever in status' },
+                  { v: 'transition', l: 'Changed from → to' },
+                ].map((o) => (
+                  <button
+                    key={o.v}
+                    type="button"
+                    onClick={() => setExtra('mode', o.v)}
+                    className={`h-8 rounded-md px-3 text-xs font-bold ${mode === o.v ? 'bg-[#004AAD] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    {o.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {mode === 'transition' ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {hasNot('Changed', 'Did not change')}
+                {selectExtra('From status', 'from_status', statusOpts, 'Any previous')}
+                {selectExtra('To status', 'to_status', statusOpts, 'Pick status')}
+                {dateBlock('When changed')}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[200px_minmax(0,1fr)]">
+                {hasNot('Was ever in', 'Was never in')}
+                <OptionChecklist options={statusOpts} values={c.values || []} onChange={(values) => set({ values })} />
+              </div>
+            )}
           </div>
         );
         break;
+      }
       case 'lead_merged':
         body = hasNot('Has merged duplicates', 'No merge');
         break;

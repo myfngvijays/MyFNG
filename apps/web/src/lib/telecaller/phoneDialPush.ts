@@ -3,11 +3,6 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { sendFcmPush } from '@/lib/push/fcmPush';
 import { apnsTopicForStaffDevice } from '@/lib/push/partnerDevice';
 import { loadPushFirebaseConfig } from '@/lib/push/firebaseConfigStore';
-import {
-  logLeadApiRequestActivity,
-  publicCrmApiUrl,
-  resolveTelecallerDisplayName,
-} from '@/lib/telecaller/leadActivityAudit';
 
 /** Same 45s window as /api/telecaller/phone-dial. */
 const PUSH_TTL_MS = 45_000;
@@ -176,24 +171,6 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
       error: 'Open the MyFNG app on your phone with this same account, then call again.',
       code: token ? 'PUSH_FAILED' : 'PHONE_OFFLINE',
     };
-  }
-
-  if (leadId) {
-    const agentName = await resolveTelecallerDisplayName(supabaseAdmin, input.telecallerId);
-    const ok = pushed || Boolean(callLogId);
-    void logLeadApiRequestActivity(leadId, {
-      label: 'Click-to-call · dial request',
-      url: publicCrmApiUrl('/api/telecaller/click-to-call'),
-      httpStatus: ok ? 200 : token ? 502 : 409,
-      ok,
-      detail: input.alreadyDialed
-        ? 'Partner app dial pad opened — connected call tab log alag dikhega'
-        : pushed
-          ? `Sent to Partner app · ${to} — green call button dabne par hi baat connect hoti hai`
-          : 'Waiting for Partner app — abhi connected call nahi',
-      by_id: input.telecallerId,
-      by_name: agentName || null,
-    }).catch(() => undefined);
   }
 
   return {

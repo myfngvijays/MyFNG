@@ -430,7 +430,14 @@ export function resolveAdminCrmStatusId(lead: any): string {
 export function buildAdminCrmStatusCouponMeta(
   prevMeta: Record<string, unknown> | null | undefined,
   statusIdInput: string,
-  opts?: { lostReason?: string | null; note?: string | null; actor?: string | null; label?: string | null },
+  opts?: {
+    lostReason?: string | null;
+    note?: string | null;
+    actor?: string | null;
+    label?: string | null;
+    /** Status fields update honge par Activity me alag row nahi (assign transfer ke sath). */
+    skipProfileHistory?: boolean;
+  },
 ): { ok: true; coupon_meta: Record<string, unknown>; label: string } | { ok: false; error: string } {
   const statusIdRaw = String(statusIdInput || '').trim().toUpperCase();
   const statusId = statusIdRaw === 'COMPLETED' ? 'SERVICE_DONE' : statusIdRaw;
@@ -455,11 +462,15 @@ export function buildAdminCrmStatusCouponMeta(
         : spec?.label || customLabel || statusId.replace(/_/g, ' ');
   const prev = prevMeta && typeof prevMeta === 'object' && !Array.isArray(prevMeta) ? { ...prevMeta } : {};
   const prevHistory = Array.isArray(prev.profile_history) ? prev.profile_history : [];
+  const prevStatus = String(prev.last_call_result || '')
+    .trim()
+    .toUpperCase();
   const historyEntry = {
     at: now,
     summary: `${opts?.actor || 'Admin'} updated ${label}`,
     remark: String(opts?.note || '').trim() || null,
     status: statusId,
+    previous_status: prevStatus && prevStatus !== statusId ? prevStatus : null,
   };
 
   return {
@@ -472,7 +483,9 @@ export function buildAdminCrmStatusCouponMeta(
       last_call_at: now,
       last_lost_reason: statusId === 'LOST' ? lostReason : prev.last_lost_reason || null,
       last_other_reason: statusId === 'OTHER' ? otherItem || null : prev.last_other_reason || null,
-      profile_history: [historyEntry, ...prevHistory].slice(0, 50),
+      profile_history: opts?.skipProfileHistory
+        ? prevHistory
+        : [historyEntry, ...prevHistory].slice(0, 50),
     },
   };
 }

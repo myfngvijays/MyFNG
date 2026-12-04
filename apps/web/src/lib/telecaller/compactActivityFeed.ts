@@ -88,19 +88,32 @@ export function compactCallSummary(input: {
   const dialStub =
     /\[phone dial\]/i.test(String(input.notes || '')) &&
     (!Number.isFinite(durNum) || durNum <= 0) &&
-    ['DEVICE_PENDING', 'RINGING', 'CANCELLED', ''].includes(statusUp);
-  if (dialStub) {
-    statusText = 'DIAL OPENED';
+    ['DEVICE_PENDING', 'RINGING', 'CANCELLED', 'NO_ANSWER', 'MISSED', ''].includes(statusUp);
+  const clickTitle = /click-to-call|outbound call/i.test(title);
+  if (dialStub || clickTitle) {
+    if (statusUp === 'NO_ANSWER' || statusUp === 'MISSED' || /no talk|ended/i.test(String(input.notes || ''))) {
+      statusText = 'NOT ANSWERED';
+    } else if (statusUp === 'CANCELLED') {
+      statusText = 'CANCELLED';
+    } else {
+      statusText = 'DIAL OPENED';
+    }
   } else if (/phone dial|dial/i.test(title) && (!Number.isFinite(durNum) || durNum <= 0)) {
-    statusText = statusText === 'CALL' ? 'DIAL' : statusText;
+    statusText = statusText === 'CALL' ? 'NOT ANSWERED' : statusText;
   }
-  const noteText = dialStub
-    ? 'Dial pad / partner app — connected call nahi'
+  const noteText = dialStub || clickTitle
+    ? clipFeedText(noteBody || (dialStub ? 'Click-to-call — no talk time' : ''), 42) || 'No talk time'
     : noteBody
       ? clipFeedText(noteBody, 42)
       : '(Note not added)';
+  const durationSec =
+    Number.isFinite(durNum) && durNum >= 0
+      ? durNum
+      : dialStub || clickTitle || statusUp === 'NO_ANSWER'
+        ? 0
+        : input.duration;
   return {
-    duration: compactCallDuration(input.duration),
+    duration: compactCallDuration(durationSec),
     statusText,
     noteText,
   };

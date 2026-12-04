@@ -3,6 +3,7 @@ import {
   buildAdminCrmStatusCouponMeta,
 } from '@/lib/telecaller/leadDisplayStatus';
 import { logLeadAssignActivity, resolveTelecallerDisplayName } from '@/lib/telecaller/leadActivityAudit';
+import { logTelecallerLeadTransfer } from '@/lib/telecaller/logLeadTransfer';
 
 type LeadRow = {
   id: string;
@@ -46,26 +47,32 @@ export async function patchLeadsBulk(
           : {};
       const patch: Record<string, unknown> = { updated_at: now };
 
+      const prevAssignee = lead.assigned_telecaller_id ? String(lead.assigned_telecaller_id) : null;
+      let assigneeChanged = false;
+      if (wantAssign && nextAssignee !== undefined) {
+        assigneeChanged = prevAssignee !== nextAssignee;
+      }
+
+      let statusLabel: string | null = null;
       if (crmStatus) {
         const built = buildAdminCrmStatusCouponMeta(prevMeta, crmStatus, {
           lostReason: input.lost_reason,
           actor: input.actorName,
+          skipProfileHistory: Boolean(assigneeChanged && nextAssignee),
         });
         if (!built.ok) {
           errors.push(`${lead.lead_number || lead.id}: ${built.error}`);
           continue;
         }
+        statusLabel = built.label;
         patch.coupon_meta = built.coupon_meta;
         const mapped = adminCrmMappedWorkshopStatus(crmStatus, lead.status);
         if (mapped) patch.status = mapped;
       }
 
-      const prevAssignee = lead.assigned_telecaller_id ? String(lead.assigned_telecaller_id) : null;
-      let assigneeChanged = false;
       if (wantAssign && nextAssignee !== undefined) {
         patch.assigned_telecaller_id = nextAssignee;
         if (nextAssignee) patch.follow_up_required = true;
-        assigneeChanged = prevAssignee !== nextAssignee;
       }
 
       const hasWork =
@@ -79,19 +86,23 @@ export async function patchLeadsBulk(
       }
       updated += 1;
 
+      const bulkNote = `Bulk edit by ${input.actorName}`;
       if (assigneeChanged && nextAssignee) {
-        const fromName = prevAssignee ? await resolveTelecallerDisplayName(db, prevAssignee) : '';
-        await logLeadAssignActivity(lead.id, {
-          fromName: fromName || null,
-          toName,
-          source: `Bulk edit by ${input.actorName}`,
+        const reason = [bulkNote, statusLabel ? `Status: ${statusLabel}` : null].filter(Boolean).join(' · ');
+        await logTelecallerLeadTransfer(db, {
+          lead_id: lead.id,
+          from_telecaller_id: prevAssignee,
+          to_telecaller_id: nextAssignee,
+          reason,
+          lead,
+          created_at: now,
         });
       } else if (assigneeChanged && !nextAssignee && prevAssignee) {
         const fromName = await resolveTelecallerDisplayName(db, prevAssignee);
         await logLeadAssignActivity(lead.id, {
           fromName,
           toName: 'Unassigned',
-          source: `Bulk edit by ${input.actorName}`,
+          source: bulkNote,
         });
       }
     } catch (e: any) {

@@ -1,11 +1,22 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+
+const DIRECT_MAX = 5;
 
 type Row = { id: string; name: string; owner_id: string };
+
+function pickDirectViews(views: Row[], activeId: string, showAll: boolean) {
+  if (showAll || views.length <= DIRECT_MAX) return views;
+  const head = views.slice(0, DIRECT_MAX);
+  const activeIdx = views.findIndex((row) => row.id === activeId);
+  if (activeIdx < DIRECT_MAX || activeIdx < 0) return head;
+  const active = views[activeIdx];
+  return [...head.slice(0, DIRECT_MAX - 1), active];
+}
 
 export default function CrmSavedFiltersNav({
   leadsHref,
@@ -18,6 +29,7 @@ export default function CrmSavedFiltersNav({
   const [activeId, setActiveId] = useState('');
   const [views, setViews] = useState<Row[]>([]);
   const [me, setMe] = useState('');
+  const [showAll, setShowAll] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -56,62 +68,100 @@ export default function CrmSavedFiltersNav({
     };
   }, [load, pathname]);
 
+  useEffect(() => {
+    if (!activeId) return;
+    const idx = views.findIndex((row) => row.id === activeId);
+    if (idx >= DIRECT_MAX) setShowAll(true);
+  }, [activeId, views]);
+
   const remove = async (id: string) => {
     await fetch(`/api/lead-manager/saved-views?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
       credentials: 'include',
     });
     setViews((prev) => prev.filter((row) => row.id !== id));
+    if (activeId === id) setActiveId('');
     window.dispatchEvent(new CustomEvent('myfng:crm-views-changed'));
   };
 
+  const visible = useMemo(() => pickDirectViews(views, activeId, showAll), [views, activeId, showAll]);
+  const hiddenCount = showAll ? 0 : Math.max(0, views.length - visible.length);
+
+  if (!views.length) return null;
+
   const childOn = views.some((row) => row.id === activeId);
 
+  const renderRow = (row: Row) => {
+    const on = activeId === row.id;
+    return (
+      <div key={row.id} className="group flex items-center gap-1 pr-2">
+        <Link
+          href={`${leadsHref}?view=${encodeURIComponent(row.id)}`}
+          title={row.name}
+          className={`min-w-0 flex-1 truncate rounded-lg py-1.5 pl-2 text-[13px] leading-tight sm:text-sm ${
+            on
+              ? 'bg-white/20 font-semibold text-white'
+              : 'font-medium text-white/85 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          {row.name}
+        </Link>
+        {row.owner_id === me ? (
+          <button
+            type="button"
+            className="hidden flex-shrink-0 rounded p-1 text-white/60 hover:bg-white/10 hover:text-white group-hover:inline-flex"
+            title="Delete"
+            onClick={(e) => {
+              e.preventDefault();
+              void remove(row.id);
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
-    <div className="space-y-1">
+    <div className={`${collapsed ? 'lg:px-0' : ''}`}>
       <div
-        className={`flex items-center gap-2 sm:gap-3 px-2 sm:px-3 md:px-4 py-2 sm:py-2.5 md:py-3 rounded-lg text-sm sm:text-base ${
-          childOn ? 'bg-white/15 text-white font-semibold' : 'text-white/90 font-medium'
+        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium transition-all duration-200 sm:gap-2.5 sm:px-3 sm:py-2 sm:text-[15px] ${
+          childOn ? 'bg-white/15 font-semibold text-white' : 'text-white hover:bg-blue-500/30'
         } ${collapsed ? 'lg:justify-center lg:px-0' : ''}`}
         title={collapsed ? 'Filters' : undefined}
       >
         <span className="flex-shrink-0">
           <SlidersHorizontal className="h-5 w-5" />
         </span>
-        <span className={`${collapsed ? 'lg:hidden' : ''} min-w-0 leading-snug break-words`}>Filters</span>
+        <span className={`${collapsed ? 'lg:hidden' : ''} min-w-0 leading-snug`}>Filters</span>
       </div>
-      <div className={`${collapsed ? 'lg:hidden' : ''} ml-8 space-y-0.5`}>
-        {views.length === 0 ? (
-          <p className="px-2 py-1 text-[11px] text-white/50">Save a view</p>
-        ) : (
-          views.map((row) => {
-            const on = activeId === row.id;
-            return (
-              <div key={row.id} className="group flex items-center">
-                <Link
-                  href={`${leadsHref}?view=${encodeURIComponent(row.id)}`}
-                  title={row.name}
-                  className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-[12px] leading-tight ${
-                    on ? 'bg-white/20 font-semibold text-white' : 'font-medium text-white/80 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {row.name}
-                </Link>
-                {row.owner_id === me ? (
-                  <button
-                    type="button"
-                    className="mr-1 hidden rounded p-1 text-white/60 hover:bg-white/10 hover:text-white group-hover:inline-flex"
-                    title="Delete"
-                    onClick={() => void remove(row.id)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })
-        )}
-      </div>
+      {!collapsed ? (
+        <div className="space-y-0.5 pb-0.5 pl-11 sm:pl-11">
+          {visible.map(renderRow)}
+          {hiddenCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              title={`${hiddenCount} aur filters`}
+              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-2 text-[13px] font-semibold text-white/80 hover:bg-white/10 hover:text-white"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full border border-white/35 bg-white/10">
+                <Plus className="h-3.5 w-3.5" />
+              </span>
+              <span>{hiddenCount} more</span>
+            </button>
+          ) : showAll && views.length > DIRECT_MAX ? (
+            <button
+              type="button"
+              onClick={() => setShowAll(false)}
+              className="py-1 pl-2 text-left text-[12px] font-medium text-white/60 hover:text-white/90"
+            >
+              Show less
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -129,8 +129,8 @@ export const ACTIVITY_DEFS: ActivityDef[] = [
   { key: 'whatsapp', label: 'WhatsApp', hint: 'Customer messaged on WhatsApp', icon: 'whatsapp' },
   { key: 'note', label: 'Note', hint: 'Telecaller remark / note', icon: 'note' },
   { key: 'task', label: 'Task', hint: 'Reminders / follow-up tasks', icon: 'task' },
-  { key: 'assignee_change', label: 'Assignee Change to', hint: 'Lead transferred', icon: 'assignee' },
-  { key: 'status_change', label: 'Status Change to', hint: 'Lead was ever in a status', icon: 'status' },
+  { key: 'assignee_change', label: 'Assignee change', hint: 'From → to telecaller with date', icon: 'assignee' },
+  { key: 'status_change', label: 'Status change', hint: 'Ever in status or from → to with date', icon: 'status' },
   { key: 'lead_merged', label: 'Lead Merged', hint: 'Duplicate leads merged into it', icon: 'merge' },
   { key: 'custom_api', label: 'Custom API', hint: 'API template sent for the lead', icon: 'api' },
 ];
@@ -179,15 +179,20 @@ export function opsForField(type: FieldType): Array<{ value: string; label: stri
   }
 }
 
+/** Same presets as the Leads page date picker (IST). */
 export const DATE_PRESETS: Array<{ value: string; label: string }> = [
   { value: 'any', label: 'Any time' },
   { value: 'today', label: 'Today' },
   { value: 'yesterday', label: 'Yesterday' },
+  { value: 'last_3_days', label: 'Last 3 Days' },
+  { value: 'last_7_days', label: 'Last 7 Days' },
+  { value: 'last_14_days', label: 'Last 14 Days' },
   { value: 'last7', label: 'Last 7 days' },
   { value: 'last30', label: 'Last 30 days' },
   { value: 'this_month', label: 'This month' },
   { value: 'last_month', label: 'Last month' },
-  { value: 'custom', label: 'Custom' },
+  { value: 'all_time', label: 'All time' },
+  { value: 'custom', label: 'Custom range' },
 ];
 
 export const CALL_STATUS_OPTIONS = [
@@ -224,10 +229,17 @@ export function resolveConditionRange(c: Pick<LeadCondition, 'preset' | 'from' |
       return { from: start(today), to: end(today) };
     case 'yesterday':
       return { from: start(istYmd(-1)), to: end(istYmd(-1)) };
+    case 'last_3_days':
+      return { from: start(istYmd(-2)), to: end(today) };
+    case 'last_7_days':
     case 'last7':
       return { from: start(istYmd(-6)), to: end(today) };
+    case 'last_14_days':
+      return { from: start(istYmd(-13)), to: end(today) };
     case 'last30':
       return { from: start(istYmd(-29)), to: end(today) };
+    case 'all_time':
+      return { from: null, to: null };
     case 'this_month':
       return { from: start(`${today.slice(0, 8)}01`), to: end(today) };
     case 'last_month': {

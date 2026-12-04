@@ -337,7 +337,7 @@ export default function CrmQueueTab({
         body: JSON.stringify({ name: label, filters: currentViewFilters }),
       });
       emitCrmViewsChanged();
-      Alert.alert('Saved', 'Filter view save ho gaya — ab menu → Filters mein dikhega');
+      Alert.alert('Saved', 'Filter view save ho gaya — menu → Leads → Filters ke neeche');
     } catch (e: any) {
       Alert.alert('Save failed', String(e?.message || 'Could not save view'));
     } finally {
@@ -1700,7 +1700,7 @@ export default function CrmQueueTab({
                 <Text style={styles.primaryText}>{savingView ? 'Saving…' : 'Save this filter'}</Text>
               </TouchableOpacity>
               <Text style={[styles.filterLabel, { marginTop: 6, fontSize: 12, color: COLORS.textSecondary }]}>
-                Saved views ab menu → Filters mein dikhte hain
+                Saved views ab menu → Leads → Filters ke neeche dikhte hain
               </Text>
               <View style={{ height: 12 }} />
               <View style={styles.filterPair}>

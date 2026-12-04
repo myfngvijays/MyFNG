@@ -176,6 +176,34 @@ function applyRange(query: any, col: string, c: LeadCondition) {
   return next;
 }
 
+async function statusTransitionLeadIds(
+  db: any,
+  fromStatus: string | null,
+  toStatus: string,
+  fromTs: string | null,
+  toTs: string | null,
+): Promise<string[]> {
+  const to = String(toStatus || '').trim().toUpperCase();
+  if (!to) return [];
+  const from = fromStatus ? String(fromStatus).trim().toUpperCase() : '';
+  try {
+    const { data, error } = await db.rpc('crm_filter_status_transition', {
+      p_from: from || null,
+      p_to: to,
+      p_from_ts: fromTs,
+      p_to_ts: toTs,
+    });
+    if (error) {
+      console.warn('[leadConditions] status transition rpc:', error.message);
+      return [];
+    }
+    return Array.isArray(data) ? data.map((id: unknown) => String(id)).filter(Boolean) : [];
+  } catch (e) {
+    console.warn('[leadConditions] status transition rpc failed', e);
+    return [];
+  }
+}
+
 async function customApiLeadIds(db: any, c: LeadCondition): Promise<string[]> {
   let qy = db.from('crm_api_template_runs').select('lead_id').not('lead_id', 'is', null).neq('trigger', 'TEST');
   if (c.extra?.template) qy = qy.eq('template_id', c.extra.template);
@@ -268,17 +296,33 @@ export async function buildLeadConditionPlan(db: any, conditions: LeadCondition[
         break;
       }
       case 'status_change': {
-        const codes = (c.values || []).map((v) => String(v).trim().toUpperCase()).filter(Boolean);
-        const path = 'coupon_meta->profile_history';
-        steps.push((query) => {
-          if (!codes.length) return query;
-          if (c.op === 'has_not') {
-            let next = query;
-            for (const code of codes) next = next.not(path, 'cs', JSON.stringify([{ status: code }]));
-            return next;
+        const x = c.extra || {};
+        const mode = x.mode === 'transition' ? 'transition' : 'ever';
+        if (mode === 'transition') {
+          const fromSt = String(x.from_status || '').trim().toUpperCase();
+          const toSt = String(x.to_status || '').trim().toUpperCase();
+          if (toSt && c.op !== 'has_not') {
+            const r = resolveConditionRange(c);
+            const ids = await statusTransitionLeadIds(db, fromSt || null, toSt, r.from, r.to);
+            steps.push((query) => query.in('id', ids.length ? ids : [EMPTY_UUID]));
+          } else if (toSt && c.op === 'has_not') {
+            const r = resolveConditionRange(c);
+            const ids = await statusTransitionLeadIds(db, fromSt || null, toSt, r.from, r.to);
+            steps.push((query) => (ids.length ? query.not('id', 'in', `(${ids.join(',')})`) : query));
           }
-          return query.or(codes.map((code) => `${path}.cs.${q(JSON.stringify([{ status: code }]))}`).join(','));
-        });
+        } else {
+          const codes = (c.values || []).map((v) => String(v).trim().toUpperCase()).filter(Boolean);
+          const path = 'coupon_meta->profile_history';
+          steps.push((query) => {
+            if (!codes.length) return query;
+            if (c.op === 'has_not') {
+              let next = query;
+              for (const code of codes) next = next.not(path, 'cs', JSON.stringify([{ status: code }]));
+              return next;
+            }
+            return query.or(codes.map((code) => `${path}.cs.${q(JSON.stringify([{ status: code }]))}`).join(','));
+          });
+        }
         break;
       }
       case 'lead_merged': {

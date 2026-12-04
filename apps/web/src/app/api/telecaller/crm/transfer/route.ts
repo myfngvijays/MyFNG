@@ -5,7 +5,6 @@ import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { leadDisplayStatus } from '@/lib/telecaller/leadDisplayStatus';
 import { istDayBounds } from '@/lib/telecaller/crmDateRange';
 import { titleCasePersonName } from '@/lib/telecaller/personName';
-import { logLeadAssignActivity, resolveTelecallerDisplayName } from '@/lib/telecaller/leadActivityAudit';
 import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
 
 export const dynamic = 'force-dynamic';
@@ -62,16 +61,6 @@ export async function POST(request: NextRequest) {
         .eq('id', leadId);
       if (updErr) return NextResponse.json({ error: updErr.message }, { status: 400 });
       if (fromId !== toId) {
-        const [fromName, toName] = await Promise.all([
-          fromId ? resolveTelecallerDisplayName(db, fromId) : Promise.resolve(''),
-          resolveTelecallerDisplayName(db, toId),
-        ]);
-        void logLeadAssignActivity(leadId, {
-          fromName: fromName || null,
-          toName,
-          mode: transferType,
-        }).catch(() => undefined);
-
         const actorName = String((profile as { full_name?: string })?.full_name || '').trim() || 'Telecaller';
         void notifyTelecallerBulkLeadsAssignedManual({
           telecallerId: toId,

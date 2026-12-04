@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClientFromRequest } from '@/lib/supabase/server';
 import { getSupabaseAdmin } from '@/lib/push/supabaseAdmin';
 import { notifyTelecallerBulkLeadsAssignedManual } from '@/lib/notifications';
+import { logTelecallerLeadTransfer } from '@/lib/telecaller/logLeadTransfer';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -64,7 +65,7 @@ export async function POST(request: NextRequest) {
 
     const { data: lead, error: leadErr } = await supabaseAdmin
       .from('service_leads')
-      .select('id, lead_number, assigned_telecaller_id, status')
+      .select('id, lead_number, assigned_telecaller_id, status, coupon_meta, is_incomplete')
       .eq('id', leadId)
       .maybeSingle();
 
@@ -110,6 +111,15 @@ export async function POST(request: NextRequest) {
     }
 
     if (next && next !== previous) {
+      const now = new Date().toISOString();
+      await logTelecallerLeadTransfer(supabaseAdmin, {
+        lead_id: leadId,
+        from_telecaller_id: previous,
+        to_telecaller_id: next,
+        reason: notes ? `Assign by ${gate.fullName}: ${notes}` : `Assign by ${gate.fullName}`,
+        lead,
+        created_at: now,
+      });
       void notifyTelecallerBulkLeadsAssignedManual({
         telecallerId: next,
         count: 1,

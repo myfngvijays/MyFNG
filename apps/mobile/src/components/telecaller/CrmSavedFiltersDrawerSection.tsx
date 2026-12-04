@@ -1,21 +1,73 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Alert, DeviceEventEmitter } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  Alert,
+  DeviceEventEmitter,
+  ViewStyle,
+  TextStyle,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiFetch } from '../../lib/api';
-import { COLORS } from '../../constants/theme';
 
 const CHANGED = 'myfng:crm-views-changed';
+const DIRECT_MAX = 5;
 
 type SavedRow = { id: string; name: string; filters: Record<string, unknown>; owner_id?: string };
+
+export type CrmSavedFiltersDrawerStyles = {
+  row: ViewStyle;
+  rowText: TextStyle;
+  child: ViewStyle;
+  childText: TextStyle;
+  rowActive?: ViewStyle;
+  rowTextActive?: TextStyle;
+};
+
+const defaultDrawerStyles: CrmSavedFiltersDrawerStyles = {
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+  },
+  rowText: { flex: 1, fontSize: 14, fontWeight: '600', color: 'rgba(255,255,255,0.95)' },
+  child: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingLeft: 44,
+    paddingRight: 16,
+  },
+  childText: { flex: 1, fontSize: 13, fontWeight: '500', color: 'rgba(226,232,240,0.92)' },
+};
+
+function pickDirectViews(views: SavedRow[], activeViewId: string | undefined, showAll: boolean) {
+  if (showAll || views.length <= DIRECT_MAX) return views;
+  const head = views.slice(0, DIRECT_MAX);
+  const activeIdx = views.findIndex((row) => row.id === activeViewId);
+  if (activeIdx < DIRECT_MAX || activeIdx < 0) return head;
+  const active = views[activeIdx];
+  return [...head.slice(0, DIRECT_MAX - 1), active];
+}
 
 export default function CrmSavedFiltersDrawerSection({
   collapsed,
   onApply,
+  drawerStyles,
+  activeViewId,
 }: {
   collapsed: boolean;
   onApply: (filters: Record<string, unknown>, name: string) => void;
+  drawerStyles?: Partial<CrmSavedFiltersDrawerStyles>;
+  activeViewId?: string;
 }) {
-  const [open, setOpen] = useState(true);
+  const ds = { ...defaultDrawerStyles, ...drawerStyles };
+  const [showAll, setShowAll] = useState(false);
   const [views, setViews] = useState<SavedRow[]>([]);
   const [me, setMe] = useState('');
 
@@ -43,6 +95,18 @@ export default function CrmSavedFiltersDrawerSection({
     return () => sub.remove();
   }, [load]);
 
+  useEffect(() => {
+    if (!activeViewId) return;
+    const idx = views.findIndex((row) => row.id === activeViewId);
+    if (idx >= DIRECT_MAX) setShowAll(true);
+  }, [activeViewId, views]);
+
+  const visible = useMemo(
+    () => pickDirectViews(views, activeViewId, showAll),
+    [views, activeViewId, showAll],
+  );
+  const hiddenCount = showAll ? 0 : Math.max(0, views.length - visible.length);
+
   const remove = (id: string, name: string) => {
     Alert.alert('Remove filter view?', `"${name}" hata dena hai?`, [
       { text: 'Cancel', style: 'cancel' },
@@ -62,42 +126,59 @@ export default function CrmSavedFiltersDrawerSection({
     ]);
   };
 
+  if (!views.length) return null;
+
   if (collapsed) {
     return (
-      <TouchableOpacity style={styles.rowCollapsed} onPress={() => setOpen((v) => !v)} accessibilityLabel="Saved filters">
+      <TouchableOpacity style={styles.rowCollapsed} accessibilityLabel="Filters">
         <Ionicons name="filter-outline" size={22} color="#fff" />
       </TouchableOpacity>
     );
   }
 
+  const renderRow = (row: SavedRow) => {
+    const active = row.id === activeViewId;
+    return (
+      <View key={row.id} style={[ds.child, active && ds.rowActive]}>
+        <TouchableOpacity style={{ flex: 1, minWidth: 0 }} onPress={() => onApply(row.filters, row.name)}>
+          <Text style={[ds.childText, active && ds.rowTextActive]} numberOfLines={1}>
+            {row.name}
+          </Text>
+        </TouchableOpacity>
+        {row.owner_id === me || !row.owner_id ? (
+          <TouchableOpacity onPress={() => remove(row.id, row.name)} hitSlop={8} accessibilityLabel="Remove">
+            <Ionicons name="trash-outline" size={16} color="rgba(255,255,255,0.75)" />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    );
+  };
+
+  const groupActive = views.some((row) => row.id === activeViewId);
+
   return (
     <View style={styles.wrap}>
-      <TouchableOpacity style={styles.head} onPress={() => setOpen((v) => !v)} activeOpacity={0.85}>
-        <Ionicons name="filter-outline" size={20} color="#fff" />
-        <Text style={styles.headText}>Filters</Text>
-        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={18} color="rgba(255,255,255,0.8)" />
-      </TouchableOpacity>
-      {open ? (
-        <View style={styles.list}>
-          {views.length === 0 ? (
-            <Text style={styles.hint}>Advanced Filters se view save karo</Text>
-          ) : (
-            views.map((row) => (
-              <View key={row.id} style={styles.itemRow}>
-                <TouchableOpacity style={styles.itemPress} onPress={() => onApply(row.filters, row.name)}>
-                  <Text style={styles.itemText} numberOfLines={1}>
-                    {row.name}
-                  </Text>
-                </TouchableOpacity>
-                {row.owner_id === me || !row.owner_id ? (
-                  <TouchableOpacity onPress={() => remove(row.id, row.name)} hitSlop={8} accessibilityLabel="Remove">
-                    <Ionicons name="trash-outline" size={16} color="rgba(255,255,255,0.75)" />
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            ))
-          )}
-        </View>
+      <View style={[ds.row, groupActive && ds.rowActive]} accessibilityRole="header">
+        <Ionicons name="options-outline" size={20} color="rgba(255,255,255,0.92)" />
+        <Text style={[ds.rowText, groupActive && ds.rowTextActive]}>Filters</Text>
+      </View>
+      {visible.map(renderRow)}
+      {hiddenCount > 0 ? (
+        <TouchableOpacity
+          style={[ds.child, styles.moreRow]}
+          onPress={() => setShowAll(true)}
+          activeOpacity={0.75}
+          accessibilityLabel={`${hiddenCount} more saved filters`}
+        >
+          <View style={styles.plusCircle}>
+            <Ionicons name="add" size={18} color="#fff" />
+          </View>
+          <Text style={ds.childText}>{hiddenCount} more</Text>
+        </TouchableOpacity>
+      ) : showAll && views.length > DIRECT_MAX ? (
+        <TouchableOpacity style={ds.child} onPress={() => setShowAll(false)}>
+          <Text style={styles.lessText}>Show less</Text>
+        </TouchableOpacity>
       ) : null}
     </View>
   );
@@ -108,19 +189,18 @@ export function emitCrmViewsChanged() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { marginTop: 4, marginBottom: 8 },
+  wrap: { marginTop: 0, marginBottom: 0 },
   rowCollapsed: { paddingVertical: 10, alignItems: 'center' },
-  head: {
-    flexDirection: 'row',
+  moreRow: { gap: 10 },
+  plusCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    justifyContent: 'center',
   },
-  headText: { flex: 1, color: '#fff', fontWeight: '700', fontSize: 15 },
-  list: { marginLeft: 12, marginRight: 8, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: 'rgba(255,255,255,0.2)' },
-  hint: { color: 'rgba(255,255,255,0.55)', fontSize: 12, paddingHorizontal: 16, paddingBottom: 8 },
-  itemRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, paddingHorizontal: 12 },
-  itemPress: { flex: 1, minWidth: 0 },
-  itemText: { color: 'rgba(255,255,255,0.92)', fontSize: 13, fontWeight: '600' },
+  lessText: { fontSize: 13, fontWeight: '500', color: 'rgba(226,232,240,0.72)' },
 });

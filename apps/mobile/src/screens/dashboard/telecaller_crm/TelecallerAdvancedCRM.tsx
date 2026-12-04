@@ -1767,6 +1767,14 @@ export default function TelecallerAdvancedCRM() {
                           {itemRow}
                           <CrmSavedFiltersDrawerSection
                             collapsed={false}
+                            drawerStyles={{
+                              row: styles.tcRow,
+                              rowText: styles.tcRowText,
+                              child: styles.tcChild,
+                              childText: styles.tcChildText,
+                              rowActive: styles.tcRowActive,
+                              rowTextActive: styles.tcRowTextActive,
+                            }}
                             onApply={(filters) => {
                               setMenuOpen(false);
                               setTab('queue');

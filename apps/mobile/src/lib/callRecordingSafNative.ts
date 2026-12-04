@@ -9,6 +9,7 @@ export type NativeSafAudioEntry = { uri: string; name: string; lastModified?: nu
 type CallRecordingSafModule = {
   pickFolder: (initialRelPath: string | null) => Promise<NativeSafPickResult>;
   checkFolder: (treeUri: string) => Promise<NativeSafCheckResult>;
+  checkFolderQuick: (treeUri: string) => Promise<NativeSafCheckResult>;
   listAudioEntries: (treeUri: string) => Promise<NativeSafAudioEntry[]>;
   normalizeFsPath: (input: string) => Promise<string>;
   checkFsPath: (path: string) => Promise<NativeSafCheckResult>;
@@ -36,6 +37,11 @@ export async function nativePickRecordingFolder(initialRelPath: string) {
 export async function nativeCheckRecordingFolder(uri: string) {
   if (!mod?.checkFolder) return null;
   return mod.checkFolder(normalizeSafTreeUri(uri));
+}
+
+export async function nativeCheckRecordingFolderQuick(uri: string) {
+  if (!mod?.checkFolderQuick) return null;
+  return mod.checkFolderQuick(normalizeSafTreeUri(uri));
 }
 
 export async function nativeListAudioEntries(uri: string) {

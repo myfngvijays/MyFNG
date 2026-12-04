@@ -56,12 +56,26 @@ function InitialBadge({ label, variant }: { label: string; variant: 'user' | 'bo
   );
 }
 
-function isFieldTextActivity(row: CompactActivityRowModel): boolean {
+function isCallActivity(row: CompactActivityRowModel): boolean {
+  if (row.kind === 'call') return true;
+  const blob = `${row.title}\n${row.body || ''}`;
+  return (
+    Boolean(row.meta?.call_log_id) ||
+    (/\[phone dial\]/i.test(blob) && String(row.meta?.event || '').toUpperCase() !== 'API_REQUEST')
+  );
+}
+
+function isTelecallerFieldEdit(row: CompactActivityRowModel): boolean {
+  if (isCallActivity(row)) return false;
   const event = String(row.meta?.event || '').toUpperCase();
+  if (event === 'API_REQUEST' || event === 'LEAD_ASSIGNED' || event === 'LEAD_TRANSFER') return false;
   const blob = `${row.title}\n${row.body || ''}`;
   if (event === 'FIELDS') return true;
-  if (row.kind === 'update') return true;
-  return /details updated|→|status\s*:|leadtag\s*:|utm\s|:\s*empty\s*->/i.test(blob);
+  if (event === 'STATUS' || event === 'LEADTAG') return false;
+  // Sirf manual telecaller edits / CRM field lines — “Response Status: 200” API body ko mat pakdo.
+  if (row.kind === 'update' && event !== 'API_REQUEST') return true;
+  if (/^api request sent\b/i.test(String(row.title || '').trim())) return false;
+  return /details updated|→|(?:^|\n)status\s*[·:]|leadtag\s*:|utm\s|:\s*empty\s*->/im.test(blob);
 }
 
 export default function CompactCrmActivityRow({
@@ -75,10 +89,11 @@ export default function CompactCrmActivityRow({
 }) {
   const [playerOpen, setPlayerOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const kind = row.kind;
+  const isCall = isCallActivity(row);
+  const kind = isCall ? 'call' : row.kind;
   const callLogId = String(row.meta?.call_log_id || '').trim();
   const hasRec =
-    kind === 'call' &&
+    isCall &&
     Boolean(callLogId) &&
     (Boolean(row.meta?.has_call_recording) || Boolean(row.meta?.call_recording_url));
   const when = activityTimestampLabel(row.at);
@@ -86,8 +101,10 @@ export default function CompactCrmActivityRow({
   const initials = activityEndInitials(row.title, row.body, row.meta);
   const isTransfer = Boolean(row.meta?.transfer) || /lead transferred|lead escalated/i.test(row.title);
   const headline = activityHeadline(row.title, row.body);
-  const fieldText = isFieldTextActivity(row);
-  const isApiRequest = String(row.meta?.event || '').toUpperCase() === 'API_REQUEST';
+  const isApiRequest =
+    String(row.meta?.event || '').toUpperCase() === 'API_REQUEST' ||
+    /^api request sent\b/i.test(String(row.title || '').trim());
+  const fieldText = isTelecallerFieldEdit(row) && !isApiRequest;
 
   const waInbound = kind === 'whatsapp' ? whatsappDirectionInbound(row.title, row.meta) : false;
   const isTagEvent = /lead\s*tag|leadtag/i.test(`${row.title}\n${row.body || ''}`);
@@ -102,21 +119,21 @@ export default function CompactCrmActivityRow({
       notes: row.body,
       title: row.title,
     });
-    const outbound = /dial|outgoing|phone dial/i.test(row.title);
+    const outbound = /dial|outgoing|phone dial|outbound|click-to-call/i.test(`${row.title}\n${row.body || ''}`);
     main = (
       <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         {outbound ? (
-          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden />
+          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden />
         ) : (
-          <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden />
+          <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 text-sky-700" aria-hidden />
         )}
-        <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-slate-900">
+        <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums text-white">
           {summary.duration}
         </span>
-        <span className="shrink-0 text-[10px] font-extrabold uppercase tracking-wide text-slate-800">
+        <span className="shrink-0 rounded bg-slate-800 px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-white">
           {summary.statusText}
         </span>
-        <span className="min-w-0 truncate text-[10px] text-slate-500 italic">{summary.noteText}</span>
+        <span className="min-w-0 truncate text-[10px] font-semibold text-emerald-900/80">{summary.noteText}</span>
       </div>
     );
   } else if (kind === 'whatsapp') {
@@ -187,6 +204,13 @@ export default function CompactCrmActivityRow({
     >
       <UserRound className="h-3.5 w-3.5 text-violet-700" />
     </span>
+  ) : isApiRequest ? (
+    <span
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white"
+      title="Automated API"
+    >
+      <Bot className="h-3.5 w-3.5 text-slate-600" aria-hidden />
+    </span>
   ) : fieldText ? (
     <span
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-300 bg-white text-[11px] font-black text-slate-700"
@@ -205,9 +229,13 @@ export default function CompactCrmActivityRow({
       <WhatsAppIcon className="h-4 w-4" />
     </span>
   ) : (
-    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-100">
+    <span
+      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${
+        kind === 'call' ? 'border-emerald-300 bg-emerald-100' : 'border-transparent bg-slate-100'
+      }`}
+    >
       {kind === 'call' ? (
-        <Phone className="h-3.5 w-3.5 text-emerald-600" />
+        <Phone className="h-3.5 w-3.5 text-emerald-700" />
       ) : kind === 'followup' ? (
         <Clock className="h-3.5 w-3.5 text-sky-600" />
       ) : kind === 'booking' ? (
@@ -246,7 +274,13 @@ export default function CompactCrmActivityRow({
 
   return (
     <li
-      className={`min-h-[2.125rem] rounded-md ${pinned ? 'bg-amber-50/95 ring-1 ring-inset ring-amber-200/80' : ''}`}
+      className={`min-h-[2.125rem] rounded-md ${
+        pinned
+          ? 'bg-amber-50/95 ring-1 ring-inset ring-amber-200/80'
+          : isCall
+            ? 'bg-emerald-50/90 ring-1 ring-inset ring-emerald-200/90'
+            : ''
+      }`}
     >
       <div className="flex items-center gap-1.5 px-0.5 py-1">
         {onTogglePin ? (
