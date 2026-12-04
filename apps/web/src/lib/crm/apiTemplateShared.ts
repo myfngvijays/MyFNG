@@ -81,6 +81,8 @@ export const TEMPLATE_VARIABLES: Array<{ name: string; hint: string }> = [
   { name: 'Pending Bills Link', hint: 'Empty on new visit' },
   { name: 'Visit Key', hint: 'phone|car|service date — new row on repeat' },
   { name: 'Force New Visit', hint: 'Yes on repeat / re-service' },
+  { name: 'Preserve Previous Visits', hint: 'Yes — do not overwrite old bill-uploaded row' },
+  { name: 'Insert New Won Row', hint: 'Yes — new row at top, bill awaiting' },
 ];
 
 export type ApiTemplateRow = {

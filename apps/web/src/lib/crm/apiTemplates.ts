@@ -7,7 +7,8 @@ import {
   serviceDoneVisitKey,
   workshopBillAwaitingFields,
 } from '@/lib/crm/serviceDoneResend';
-import { dayYmd } from '@/lib/crm/serviceVisits';
+import { dayYmd, serviceDoneIstLabel } from '@/lib/crm/serviceVisits';
+import { applyWorkshopLeadPhpPayload, isWorkshopLeadPhpUrl } from '@/lib/crm/serviceDoneResend';
 import { CRM_RESULT_LABELS, normalizeCrmResult } from '@/lib/crm/apiTemplateShared';
 
 /**
@@ -199,7 +200,7 @@ export function buildLeadVariables(
     leadid: leadLink,
     leaduuid: str(lead.id),
     source: str(lead.lead_source),
-    servicedone: istDateTime(doneAt),
+    servicedone: serviceDoneIstLabel(dayYmd(meta.service_done_at)) || istDateTime(doneAt),
     servicedoneymd: dayYmd(meta.service_done_at) || dayYmd(doneAt),
     datetime: istDateTime(now),
     sentat: istDateTime24(now),
@@ -216,6 +217,8 @@ export function buildLeadVariables(
     pendingbillslink: billFields.pendingbillslink,
     visitkey: billFields.visit_key,
     forcenewvisit: billFields.force_new_visit,
+    preservepreviousvisits: billFields.preserve_previous_visits,
+    insertnewwonrow: billFields.insert_new_won_row,
   };
   return vars;
 }
@@ -341,6 +344,22 @@ export async function executeTemplate(
   let result: RunResult;
   try {
     req = renderTemplate(tpl, buildLeadVariables(lead, { trigger: ctx.trigger === 'TEST' ? null : ctx.trigger, actorName: ctx.actorName }));
+    if (
+      normalizeCrmResult(ctx.trigger) === 'SERVICE_DONE' &&
+      isWorkshopLeadPhpUrl(req.url) &&
+      req.preview &&
+      typeof req.preview === 'object' &&
+      !Array.isArray(req.preview)
+    ) {
+      const merged = applyWorkshopLeadPhpPayload(req.preview as Record<string, unknown>, lead, {
+        workshopName: lead._workshop_name,
+        assigneeEmail: lead._assignee_email,
+      });
+      req.preview = merged;
+      if (req.body != null && tpl.payload_type !== 'FORM') {
+        req.body = JSON.stringify(merged);
+      }
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.max(1, Number(tpl.timeout_seconds) || 10) * 1000);
     try {
@@ -528,7 +547,7 @@ export async function runApiTemplatesForStatusChange(
       if (recent?.length) continue;
     }
     const res = await executeTemplate(db, tpl, lead, { trigger: next, actorName: actor.name, actorId: actor.id });
-    fired += 1;
+    if (res.ok) fired += 1;
     if (res.ok && next === 'SERVICE_DONE' && visitKey) {
       await stampServiceDoneVisitKey(db, leadId, visitKey);
     }

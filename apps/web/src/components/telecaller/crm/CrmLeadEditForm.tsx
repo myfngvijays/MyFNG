@@ -749,8 +749,11 @@ export default function CrmLeadEditForm({
   const [loading, setLoading] = useState(true);
   const [repeatCustomer, setRepeatCustomer] = useState(false);
   const [repeatRemark, setRepeatRemark] = useState<string | null>(null);
+  const [phoneServiceDates, setPhoneServiceDates] = useState<string[]>([]);
+  const [firstServiceDate, setFirstServiceDate] = useState<string | null>(null);
   const [hasMembership, setHasMembership] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [autocareResending, setAutocareResending] = useState(false);
   const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [error, setError] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -859,6 +862,8 @@ export default function CrmLeadEditForm({
     let cancelled = false;
     setRepeatCustomer(false);
     setRepeatRemark(null);
+    setPhoneServiceDates([]);
+    setFirstServiceDate(null);
     setHasMembership(false);
     void fetch(`/api/crm/repeat-customer?lead_id=${encodeURIComponent(leadId)}`)
       .then((res) => res.json().catch(() => ({})))
@@ -866,6 +871,11 @@ export default function CrmLeadEditForm({
         if (cancelled) return;
         setRepeatCustomer(Boolean(json?.repeat_customer));
         setRepeatRemark(json?.repeat_remark ? String(json.repeat_remark) : null);
+        const dates = Array.isArray(json?.service_dates)
+          ? json.service_dates.map((d: unknown) => String(d || '').slice(0, 10)).filter(Boolean)
+          : [];
+        setPhoneServiceDates(dates);
+        setFirstServiceDate(json?.first_service_date ? String(json.first_service_date).slice(0, 10) : dates.at(-1) || null);
         setHasMembership(Boolean(json?.has_membership));
       })
       .catch(() => {
@@ -1418,8 +1428,11 @@ export default function CrmLeadEditForm({
             leadData?.coupon_meta && typeof leadData.coupon_meta === 'object'
               ? leadData.coupon_meta
               : {};
-          const cur = String(meta.service_done_at || '').trim().slice(0, 10);
-          return deriveLastServiceDoneYmd(meta, cur);
+          const stored = String(meta.last_service_done_date || '').trim().slice(0, 10);
+          if (stored) return stored;
+          const priors = listPriorServiceYmds(meta);
+          if (priors.length) return priors[0];
+          return deriveLastServiceDoneYmd(meta, '');
         })(),
         callback_date: (() => {
           const parts = isoToIstParts(leadData.next_follow_up_at);
@@ -1615,9 +1628,18 @@ export default function CrmLeadEditForm({
     const meta = lead?.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
     const priorYmd = resolveCanonicalServiceDoneYmd(meta as Record<string, any>);
     const autoRestore = Boolean(priorYmd) && !prev.repeat_customer;
+    const leavingDone =
+      isServiceDoneActivity(prev.activity_result) && !isServiceDoneActivity(id);
     return {
       ...prev,
       activity_result: id,
+      ...(leavingDone
+        ? {
+            service_done_date: '',
+            service_done_mode: '' as const,
+            last_service_done_date: '',
+          }
+        : {}),
       ...(enteringDone
         ? autoRestore
           ? {
@@ -1683,6 +1705,27 @@ export default function CrmLeadEditForm({
           : {}),
       };
     });
+  };
+
+  const resendAutocare = async () => {
+    setAutocareResending(true);
+    try {
+      const res = await fetch(`/api/telecaller/leads/${leadId}/resend-autocare`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(String(json?.error || json?.skipped || 'Resend failed'));
+      }
+      toast.success('myfngautocare par bhej diya — bill awaiting check karein');
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'Resend failed');
+    } finally {
+      setAutocareResending(false);
+    }
   };
 
   const handleSubmit = async (e?: React.FormEvent, quiet = false): Promise<boolean> => {
@@ -2118,8 +2161,43 @@ export default function CrmLeadEditForm({
     const last = String(formData.last_service_done_date || '').trim();
     const merged = new Set(fromMeta);
     if (last) merged.add(last.slice(0, 10));
+    for (const d of phoneServiceDates) merged.add(d.slice(0, 10));
     return [...merged].sort((a, b) => b.localeCompare(a));
   })();
+
+  const serviceHistoryPanel =
+    priorServiceYmds.length || formData.repeat_customer || repeatCustomer ? (
+      <div className="col-span-full rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <FieldLabel compact>Service history (pehli / purani service)</FieldLabel>
+          {firstServiceDate || priorServiceYmds.at(-1) ? (
+            <span className="text-[11px] font-bold tabular-nums text-amber-950">
+              First service: {firstServiceDate || priorServiceYmds.at(-1)}
+            </span>
+          ) : null}
+        </div>
+        {priorServiceYmds.length ? (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {priorServiceYmds.map((d) => (
+              <span
+                key={d}
+                className="rounded border border-amber-200 bg-white px-2 py-0.5 text-[11px] font-semibold tabular-nums text-amber-950"
+              >
+                {d}
+                {d === (firstServiceDate || priorServiceYmds.at(-1)) ? (
+                  <span className="ml-1 text-[9px] font-bold uppercase text-amber-700">1st</span>
+                ) : null}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-1 text-[11px] font-medium text-amber-900/85">
+            Is lead par abhi koi service date save nahi. Pehli service dusre lead par ho sakti hai — status{' '}
+            <strong>Service Done</strong> + date save karein.
+          </p>
+        )}
+      </div>
+    ) : null;
 
   const repeatStatusChip = (
     <label
@@ -2270,6 +2348,25 @@ export default function CrmLeadEditForm({
       )}
       {errors.service_done_date ? (
         <p className="px-2 pb-1.5 text-[10px] font-semibold text-rose-600">{errors.service_done_date}</p>
+      ) : null}
+      {formData.service_done_mode === 'new_visit' && isServiceDoneActivity(formData.activity_result) ? (
+        <div className="border-t border-amber-200/80 px-2 py-1.5">
+          <button
+            type="button"
+            className="text-[10px] font-bold text-[#023D95] underline disabled:opacity-50"
+            disabled={autocareResending}
+            onClick={() => void resendAutocare()}
+          >
+            {autocareResending ? 'Sending…' : 'Resend to myfngautocare (bill awaiting)'}
+          </button>
+          {formData.repeat_customer ? (
+            <p className="mt-1 text-[10px] leading-snug text-slate-600">
+              Autocare par &quot;Repeat History &amp; Commission&quot; tab sirf jab is car number par won-list mein 2 ya zyada alag visits
+              hon. Agar purani Payment Received visit overwrite ho chuki ho, won-list Actions mein option nahi aata — autocare admin se purani
+              row restore karni padti hai.
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
   ) : null;
@@ -3197,6 +3294,7 @@ export default function CrmLeadEditForm({
             <div>
               <LeadTagsPanel leadId={leadId} canManage={isLeadManager} variant="field" />
             </div>
+            {serviceHistoryPanel}
             {bookingsPanelStyle ? (
               <>
                 <div className="col-span-full grid grid-cols-1 gap-2 lg:grid-cols-3">

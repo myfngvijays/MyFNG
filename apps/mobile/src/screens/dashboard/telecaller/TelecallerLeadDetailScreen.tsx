@@ -532,6 +532,8 @@ export default function TelecallerLeadDetailScreen({
   const [repeatCustomer, setRepeatCustomer] = useState(false);
   const [hasMembership, setHasMembership] = useState(false);
   const [repeatRemark, setRepeatRemark] = useState<string | null>(null);
+  const [phoneServiceDates, setPhoneServiceDates] = useState<string[]>([]);
+  const [firstServiceDate, setFirstServiceDate] = useState<string | null>(null);
   const [callLogs, setCallLogs] = useState<any[]>([]);
   const [followUps, setFollowUps] = useState<any[]>([]);
   const [showAllReminders, setShowAllReminders] = useState(false);
@@ -630,8 +632,16 @@ export default function TelecallerLeadDetailScreen({
     let cancelled = false;
     setRepeatCustomer(false);
     setRepeatRemark(null);
+    setPhoneServiceDates([]);
+    setFirstServiceDate(null);
     setHasMembership(false);
-    apiFetch<{ repeat_customer?: boolean; repeat_remark?: string | null; has_membership?: boolean }>(
+    apiFetch<{
+      repeat_customer?: boolean;
+      repeat_remark?: string | null;
+      has_membership?: boolean;
+      service_dates?: string[];
+      first_service_date?: string | null;
+    }>(
       `/api/crm/repeat-customer?lead_id=${encodeURIComponent(String(leadId))}`,
     )
       .then((data) => {
@@ -639,6 +649,13 @@ export default function TelecallerLeadDetailScreen({
         setRepeatCustomer(Boolean(data?.repeat_customer));
         setRepeatRemark(data?.repeat_remark ? String(data.repeat_remark) : null);
         setHasMembership(Boolean(data?.has_membership));
+        const dates = Array.isArray(data?.service_dates)
+          ? data.service_dates.map((d) => String(d || '').slice(0, 10)).filter(Boolean)
+          : [];
+        setPhoneServiceDates(dates);
+        setFirstServiceDate(
+          data?.first_service_date ? String(data.first_service_date).slice(0, 10) : dates.at(-1) || null,
+        );
       })
       .catch(() => {
         if (!cancelled) {
@@ -3648,6 +3665,29 @@ export default function TelecallerLeadDetailScreen({
               </Text>
             </View>
           </View>
+          {repeatCustomer || editForm.repeat_customer || phoneServiceDates.length ? (
+            <View style={styles.serviceHistoryBox}>
+              <View style={styles.serviceHistoryHead}>
+                <Text style={styles.serviceHistoryTitle}>Service history</Text>
+                {firstServiceDate ? (
+                  <Text style={styles.serviceHistoryFirst}>First: {firstServiceDate}</Text>
+                ) : null}
+              </View>
+              {phoneServiceDates.length ? (
+                <View style={styles.serviceHistoryChips}>
+                  {phoneServiceDates.map((d) => (
+                    <View key={d} style={styles.serviceHistoryChip}>
+                      <Text style={styles.serviceHistoryChipText}>{d}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <Text style={styles.serviceHistoryEmpty}>
+                  Is number ki pehli service date abhi CRM mein save nahi — Service Done + date save karein.
+                </Text>
+              )}
+            </View>
+          ) : null}
           {editing ? (
             <View style={{ marginBottom: 4 }}>
               <Text style={styles.fieldCaption}>Priority</Text>
@@ -6139,6 +6179,34 @@ const styles = StyleSheet.create({
   },
   secondCarBtnText: { fontSize: 13, fontWeight: '800', color: '#1D4ED8' },
   overviewTiles: { flexDirection: 'row', gap: 8 },
+  serviceHistoryBox: {
+    marginTop: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    backgroundColor: '#FFFBEB',
+    padding: 10,
+  },
+  serviceHistoryHead: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  serviceHistoryTitle: { fontSize: 11, fontWeight: '800', color: '#92400E', textTransform: 'uppercase' },
+  serviceHistoryFirst: { fontSize: 11, fontWeight: '700', color: '#78350F' },
+  serviceHistoryChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  serviceHistoryChip: {
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    backgroundColor: '#fff',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  serviceHistoryChipText: { fontSize: 11, fontWeight: '700', color: '#92400E' },
+  serviceHistoryEmpty: { marginTop: 6, fontSize: 11, fontWeight: '600', color: '#B45309', lineHeight: 16 },
   ovTile: {
     flex: 1,
     backgroundColor: '#F8FAFC',

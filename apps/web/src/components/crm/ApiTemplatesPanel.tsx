@@ -97,7 +97,8 @@ const SAMPLE_PAYLOAD = `{
   "visit_key": "{{Visit Key}}",
   "billtracking": "{{Bill Tracking}}",
   "bill_upload": "{{Bill Upload}}",
-  "pendingbillslink": "{{Pending Bills Link}}"
+  "pendingbillslink": "{{Pending Bills Link}}",
+  "force_new_visit": "{{Force New Visit}}"
 }`;
 
 function emptyDraft(): Draft {

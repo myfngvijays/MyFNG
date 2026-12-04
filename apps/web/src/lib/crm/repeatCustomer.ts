@@ -1,3 +1,5 @@
+import { collectServiceDatesFromLead } from '@/lib/crm/serviceVisits';
+
 /**
  * A lead is a repeat customer when this phone already had a finished service
  * before this lead was created. TeleCRM's Repeat Customer checkbox maps to the same idea.
@@ -179,4 +181,57 @@ export async function attachRepeatCustomerFlags<T extends Record<string, any>>(d
     const priors = phone ? [...(byPhone.get(phone) || []), ...(extra.get(phone) || [])] : [];
     return { ...lead, ...matchRepeatCustomer(lead, priors) };
   });
+}
+
+/** All known service completion dates for this mobile (this lead + older leads). */
+export async function phoneServiceHistoryYmds(
+  db: any,
+  phone: unknown,
+  focusLeadId?: string,
+): Promise<{ all: string[]; onThisLead: string[]; fromOtherLeads: string[]; first: string | null }> {
+  const key = repeatPhoneKey(phone);
+  const empty = { all: [] as string[], onThisLead: [] as string[], fromOtherLeads: [] as string[], first: null };
+  if (!key) return empty;
+
+  let query = db
+    .from('service_leads')
+    .select('id, customer_phone, status, completed_at, coupon_meta, meta, updated_at')
+    .or(`customer_phone.ilike.%${key},customer_phone.eq.${key}`)
+    .order('updated_at', { ascending: false })
+    .limit(40);
+  query = query.is('deleted_at', null);
+  let { data, error } = await query;
+  if (error && /deleted_at/i.test(String(error.message || ''))) {
+    ({ data, error } = await db
+      .from('service_leads')
+      .select('id, customer_phone, status, completed_at, coupon_meta, meta, updated_at')
+      .or(`customer_phone.ilike.%${key},customer_phone.eq.${key}`)
+      .order('updated_at', { ascending: false })
+      .limit(40));
+  }
+  if (error) return empty;
+
+  const onThis = new Set<string>();
+  const other = new Set<string>();
+  const all = new Set<string>();
+  const focus = String(focusLeadId || '').trim();
+
+  for (const row of data || []) {
+    const dates = collectServiceDatesFromLead(row as Record<string, any>);
+    if (!dates.length) continue;
+    const bucket = focus && String(row.id) === focus ? onThis : other;
+    for (const d of dates) {
+      all.add(d);
+      bucket.add(d);
+    }
+  }
+
+  const allSorted = [...all].sort((a, b) => b.localeCompare(a));
+  const first = allSorted.length ? allSorted[allSorted.length - 1] : null;
+  return {
+    all: allSorted,
+    onThisLead: [...onThis].sort((a, b) => b.localeCompare(a)),
+    fromOtherLeads: [...other].sort((a, b) => b.localeCompare(a)),
+    first,
+  };
 }

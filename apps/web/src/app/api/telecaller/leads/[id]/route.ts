@@ -1,4 +1,8 @@
-import { withServiceVisit } from '@/lib/crm/serviceVisits';
+import {
+  isCrmServiceDoneResult,
+  stripServiceCompletionFromMeta,
+  withServiceVisit,
+} from '@/lib/crm/serviceVisits';
 import {
   applyServiceDoneReconfirm,
   repeatServiceDoneGateMessageAsync,
@@ -358,17 +362,27 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         : (existingLead as any).workshop_id || null;
     const nextCityId =
       body?.city_id !== undefined ? body.city_id || null : (existingLead as any).city_id || null;
-    const nextMetaBase =
+    const mergedCouponMeta =
       body?.coupon_meta && typeof body.coupon_meta === 'object'
-        ? withServiceVisit((existingLead as any).coupon_meta, {
+        ? {
             ...((existingLead as any).coupon_meta && typeof (existingLead as any).coupon_meta === 'object'
               ? (existingLead as any).coupon_meta
               : {}),
             ...body.coupon_meta,
-          })
+          }
         : (existingLead as any).coupon_meta && typeof (existingLead as any).coupon_meta === 'object'
-          ? (existingLead as any).coupon_meta
+          ? { ...(existingLead as any).coupon_meta }
           : {};
+    if (mergedCouponMeta && typeof mergedCouponMeta === 'object') {
+      const nextResult = String((mergedCouponMeta as Record<string, any>).last_call_result || '').toUpperCase();
+      if (!isCrmServiceDoneResult(nextResult)) {
+        Object.assign(mergedCouponMeta, stripServiceCompletionFromMeta(mergedCouponMeta as Record<string, any>));
+      }
+    }
+    const nextMetaBase =
+      body?.coupon_meta && typeof body.coupon_meta === 'object'
+        ? withServiceVisit((existingLead as any).coupon_meta, mergedCouponMeta as Record<string, any>)
+        : mergedCouponMeta;
 
     let nextCouponCode =
       appliedCoupon != null
@@ -722,6 +736,23 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           },
           ...hist,
         ].slice(0, 50);
+      }
+    }
+
+    const finalMetaForCrm =
+      update.coupon_meta && typeof update.coupon_meta === 'object'
+        ? (update.coupon_meta as Record<string, any>)
+        : (nextMetaBase as Record<string, any>) || {};
+    if (!isCrmServiceDoneResult(finalMetaForCrm?.last_call_result)) {
+      update.completed_at = null;
+      try {
+        await db
+          .from('crm_api_template_runs')
+          .delete()
+          .eq('lead_id', leadId)
+          .eq('trigger', 'SERVICE_DONE');
+      } catch {
+        /* optional table */
       }
     }
 

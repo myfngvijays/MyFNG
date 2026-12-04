@@ -1,14 +1,15 @@
 import 'server-only';
-import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
 import {
   allowAnotherServiceDoneApi,
   alreadySentThisServiceVisit,
+  applyWorkshopLeadPhpPayload,
   becameServiceDone,
   needsServiceDoneApiSend,
   priorWorkshopApiSent,
   serviceDoneVisitKey,
-  workshopBillAwaitingFields,
+  workshopLeadCanonicalFields,
 } from '@/lib/crm/serviceDoneResend';
+import { serviceDoneIstLabel } from '@/lib/crm/serviceVisits';
 import { hasApiTemplate, normalizeCrmResult, runApiTemplatesForStatusChange } from '@/lib/crm/apiTemplates';
 import { logAutocareServiceDoneActivity } from '@/lib/telecaller/leadActivityAudit';
 
@@ -57,11 +58,6 @@ function str(v: unknown) {
   return String(v ?? '').trim();
 }
 
-function phone10(v: unknown) {
-  const d = String(v || '').replace(/\D/g, '');
-  return d.length > 10 ? d.slice(-10) : d;
-}
-
 function appUrl() {
   return (
     str(process.env.NEXT_PUBLIC_APP_URL) ||
@@ -75,36 +71,19 @@ export function buildWorkshopLeadPayload(
   lead: Record<string, any>,
   opts: { workshopName?: string | null; assigneeEmail?: string | null; actorName?: string | null },
 ) {
-  const meta = lead.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
-  const address =
-    str(lead.customer_address) ||
-    str(lead.pickup_address) ||
-    [meta.flat_number, meta.area, meta.landmark, lead.city, lead.pincode].map(str).filter(Boolean).join(', ');
-  const model = [lead.vehicle_make, lead.vehicle_model]
-    .map(str)
-    .filter((v) => v && v.toUpperCase() !== 'NA')
-    .join(' ');
-  const carNo = str(lead.vehicle_number);
-  const doneRaw = str(meta.service_done_at);
-  const doneAt = doneRaw && !Number.isNaN(Date.parse(doneRaw)) ? new Date(doneRaw) : new Date();
+  const doneYmd = str((lead.coupon_meta as any)?.service_done_at).slice(0, 10);
+  const doneAt =
+    doneYmd && !Number.isNaN(Date.parse(doneYmd)) ? new Date(`${doneYmd}T12:00:00+05:30`) : new Date();
+  const serviceDoneLabel = serviceDoneIstLabel(doneYmd) || istDateTime(doneAt);
   return {
-    lead_phone: phone10(lead.customer_phone),
-    lead_person_name: str(lead.customer_name),
-    workshop: str(opts.workshopName),
-    package: str(lead.service_type) || str(meta.vehicle_class),
-    pickupvisit: lead.pickup_required ? 'Pickup' : 'Visit',
-    remark: str(meta.telecaller_remarks) || str(lead.notes),
-    model,
-    carno: carNo.toUpperCase() === 'NA' ? '' : carNo.toUpperCase(),
-    address,
-    plan: str(meta.plan || meta.membership_plan || meta.plan_name),
-    status: 'Service Done',
+    ...workshopLeadCanonicalFields(lead, {
+      workshopName: opts.workshopName,
+      assigneeEmail: opts.assigneeEmail,
+    }),
+    status: 'Converted - Service Done',
     lead_link: `${appUrl()}/dashboard/super_admin/bookings?lead=${encodeURIComponent(str(lead.lead_number) || str(lead.id))}`,
-    service_done: istDateTime(doneAt),
+    service_done: serviceDoneLabel,
     system_note: `Service Done${opts.actorName ? ` by ${opts.actorName}` : ''} · MyFNG ${str(lead.lead_number)}`.trim(),
-    employe: str(opts.assigneeEmail),
-    repeat_customer: importedRepeatChecked(lead) ? 'Yes' : 'No',
-    ...workshopBillAwaitingFields(lead, meta),
   };
 }
 
@@ -180,11 +159,15 @@ export async function sendServiceDoneToWorkshopPanel(
       : Promise.resolve({ data: null }),
   ]);
 
-  const payload = buildWorkshopLeadPayload(lead, {
-    workshopName: ws?.data?.name || null,
-    assigneeEmail: tc?.data?.email || null,
-    actorName: opts.actorName || null,
-  });
+  const payload = applyWorkshopLeadPhpPayload(
+    buildWorkshopLeadPayload(lead, {
+      workshopName: ws?.data?.name || null,
+      assigneeEmail: tc?.data?.email || null,
+      actorName: opts.actorName || null,
+    }) as Record<string, unknown>,
+    lead,
+    { workshopName: ws?.data?.name || null, assigneeEmail: tc?.data?.email || null },
+  );
 
   // Claim the send first so a parallel save path does not post it twice.
   const nowIso = new Date().toISOString();

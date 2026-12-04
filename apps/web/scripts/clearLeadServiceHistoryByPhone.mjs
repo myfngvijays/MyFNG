@@ -51,6 +51,8 @@ const STRIP_META_KEYS = [
   'service_done_api_status',
   'service_done_api_error',
   'last_service_done_date',
+  'service_done_api_workshop_id',
+  'service_done_reconfirm',
 ];
 
 const WORKSHOP_LOCKED_STATUSES = new Set([
