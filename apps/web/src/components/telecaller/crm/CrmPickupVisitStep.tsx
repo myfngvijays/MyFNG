@@ -135,9 +135,10 @@ export default function CrmPickupVisitStep({
 
   useEffect(() => {
     if (forcePickup && !value.pickup_required) {
-      onChange({ pickup_required: true, workshop_id: '', workshop_name: '' });
+      // Workshop picked elsewhere (CRM form) stays when Pickup is chosen.
+      onChange(hideWorkshops ? { pickup_required: true } : { pickup_required: true, workshop_id: '', workshop_name: '' });
     }
-  }, [forcePickup, value.pickup_required, onChange]);
+  }, [forcePickup, value.pickup_required, onChange, hideWorkshops]);
 
   // Drop past dates so native date min=today never blocks form Save
   useEffect(() => {
@@ -173,7 +174,9 @@ export default function CrmPickupVisitStep({
     onChange({
       pickup_required: pickup,
       ...(pickup
-        ? { workshop_id: '', workshop_name: '' }
+        ? hideWorkshops
+          ? {}
+          : { workshop_id: '', workshop_name: '' }
         : { pickup_address: '', flat_number: '', landmark: '' }),
     });
   };

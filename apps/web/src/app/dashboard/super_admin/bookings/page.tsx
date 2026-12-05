@@ -85,6 +85,7 @@ import {
   PANEL_PREVIEW_LABELS,
 } from '@/lib/crm/normalizeEnquiryCsv';
 import { getBrowserClient } from '@/lib/supabase/browserClient';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 type ServiceLead = Record<string, any>;
 type CsvRow = Record<string, string>;
@@ -1269,7 +1270,7 @@ function ServiceLeadDetailContent({
       </DetailSection>
 
       <DetailSection title="Vehicle & Location" icon={MapPin} cols={4} className="border-blue-200 bg-blue-50/50">
-        <InlineTextField label="Reg. No" field="vehicle_number" value={item.vehicle_number} onPatch={onPatch} />
+        <InlineTextField label="Reg. No" field="vehicle_number" value={cleanVehicleNumber(item.vehicle_number)} onPatch={onPatch} />
         <InlineCarField
           label="Make / Model"
           make={item.vehicle_make}
@@ -4815,7 +4816,7 @@ function SuperAdminBookingsPage() {
                           </td>
                         ) : null}
                         {showCol('vehicle') ? (
-                          <td className="px-3 py-3 text-sm text-gray-700 whitespace-nowrap w-[120px] max-w-[120px] truncate">{lead.vehicle_number || '-'}</td>
+                          <td className="px-3 py-3 text-sm text-gray-700 whitespace-nowrap w-[120px] max-w-[120px] truncate">{cleanVehicleNumber(lead.vehicle_number)}</td>
                         ) : null}
                         {showCol('city') ? (
                           <td className="px-3 py-3 text-sm text-gray-700 whitespace-nowrap w-[120px] max-w-[120px] truncate">{lead.city || '-'}</td>
@@ -5105,7 +5106,7 @@ function SuperAdminBookingsPage() {
                         </div>
                         <div>
                           <p className="text-gray-500">Vehicle</p>
-                          <p className="font-medium text-gray-800">{item.vehicle_number || '-'}</p>
+                          <p className="font-medium text-gray-800">{cleanVehicleNumber(item.vehicle_number)}</p>
                         </div>
                         <div>
                           <p className="text-gray-500">Amount</p>

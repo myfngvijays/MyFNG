@@ -39,6 +39,7 @@ import {
 } from '@/lib/servicePricing';
 import { serviceLeadVehicleNumber } from '@/lib/telecaller/serviceLeadVehicleNumber';
 import { titleCasePersonName } from '@/lib/personName';
+import { sanitizeVehicleNumberInput } from '../../../lib/telecaller/serviceLeadVehicleNumber';
 
 const FUEL_TYPES = ['Petrol', 'Diesel', 'CNG', 'Hybrid'];
 
@@ -307,7 +308,7 @@ export default function TelecallerEditLeadScreen({
           city_id: data.city_id || '',
           city: cityName,
           pincode: pin,
-          vehicle_number: data.vehicle_number || '',
+          vehicle_number: sanitizeVehicleNumberInput(data.vehicle_number),
           vehicle_make: make,
           model_id: data.model_id || '',
           vehicle_model: model,

@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Search } from 'lucide-
 import DashboardLayout from '@/components/DashboardLayout';
 import PageHelpIcon from '@/components/PageHelpIcon';
 import { formatDateTime } from '@/lib/utils';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 type Filter = 'active' | 'all' | 'resolved';
 
@@ -234,7 +235,7 @@ export default function LeadManagerEscalationsPage() {
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-800">{e.vehicle_model || '—'}</p>
-                        <p className="text-xs text-slate-500">{e.vehicle_number || '—'}</p>
+                        <p className="text-xs text-slate-500">{cleanVehicleNumber(e.vehicle_number)}</p>
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-800">{e.city || '—'}</p>

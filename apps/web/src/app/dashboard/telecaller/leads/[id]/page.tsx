@@ -38,6 +38,7 @@ import PendingBookingBanner from '@/components/telecaller/crm/PendingBookingBann
 import BookingPriceCard from '@/components/telecaller/crm/BookingPriceCard';
 import { istDateTimeToIso, istHm, istYmd } from '@/lib/telecaller/crmDateRange';
 import { followUpAutoClosed } from '@/lib/telecaller/crmFollowUpClose';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 function webLeadInitials(name?: string | null) {
   const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
@@ -1454,7 +1455,7 @@ export function LeadDetailContent({
             <div className="rounded-2xl border border-slate-100 bg-white p-4 sm:p-5 shadow-sm">
               <h2 className="text-base sm:text-lg font-black text-[#023D95] flex items-center gap-2 mb-3"><Car className="w-5 h-5" /> Vehicle</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <InfoItem icon={<Car className="w-4 h-4" />} label="Registration" value={lead.vehicle_number || 'Not provided'} />
+                <InfoItem icon={<Car className="w-4 h-4" />} label="Registration" value={cleanVehicleNumber(lead.vehicle_number) || 'Not provided'} />
                 <InfoItem
                   icon={<Car className="w-4 h-4" />}
                   label="Make / Model"

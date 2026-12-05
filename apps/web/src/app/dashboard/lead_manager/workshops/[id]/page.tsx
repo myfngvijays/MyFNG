@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { toast } from 'react-hot-toast';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 export default function WorkshopDetailPage() {
   const params = useParams();
@@ -380,7 +381,7 @@ export default function WorkshopDetailPage() {
                             </div>
                             <div>
                               <label className="text-xs text-gray-500">Vehicle</label>
-                              <p className="text-sm font-medium text-gray-900">{lead.vehicle_number}</p>
+                              <p className="text-sm font-medium text-gray-900">{cleanVehicleNumber(lead.vehicle_number)}</p>
                               <p className="text-xs text-gray-600">
                                 {lead.vehicle_make} {lead.vehicle_model}
                               </p>

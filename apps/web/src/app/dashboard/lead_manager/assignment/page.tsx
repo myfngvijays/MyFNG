@@ -9,6 +9,7 @@ import { Search, Loader2, ArrowRight, Building, X, ClipboardList, RefreshCw } fr
 import { toast } from 'react-hot-toast';
 import DashboardLayout from '@/components/DashboardLayout';
 import PageHelpIcon from '@/components/PageHelpIcon';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 function LeadManagerLeadsContent() {
   const supabase = createClient();
@@ -400,7 +401,7 @@ function LeadManagerLeadsContent() {
                             {[lead.vehicle_make, lead.vehicle_model].filter(Boolean).join(' ') || '—'}
                           </p>
                           <p className="text-xs text-slate-500">
-                            {lead.vehicle_number && lead.vehicle_number !== 'NA' ? lead.vehicle_number : '—'}
+                            {cleanVehicleNumber(lead.vehicle_number)}
                           </p>
                         </td>
                         <td className="px-4 py-3">

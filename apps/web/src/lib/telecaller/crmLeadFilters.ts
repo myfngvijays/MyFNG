@@ -20,15 +20,24 @@ export const CRM_ACTIVITY_DATE_FILTERS = new Set([
 ]);
 
 /**
- * "Fresh" (filter id `new` / `fresh`) = pipeline NEW and not yet worked.
+ * "Fresh" (filter id `new` / `fresh`) = CRM status Fresh, same as the manager panel.
+ * A WhatsApp re-enquiry marks a booked / done / lost lead Fresh but the pipeline status
+ * cannot move back to NEW, so Fresh goes by last_call_result, not by status.
  * Ringing is its own filter — do not fold it into Fresh.
  */
+export const CRM_FRESH_OR =
+  'coupon_meta->>last_call_result.eq.FRESH,and(status.eq.NEW,coupon_meta->>last_call_result.is.null)';
+/** Leads re-opened as Fresh stay out of Booking / In Service / Service Done / Lost counts. */
+export const CRM_NOT_FRESH_OR =
+  'coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH';
+
 export function applyCrmNewLeadFilter(query: any) {
-  return query
-    .eq('status', 'NEW')
-    .or(
-      'coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.eq.FRESH',
-    );
+  return query.or(CRM_FRESH_OR);
+}
+
+/** Pipeline-status filter (Booking confirmed etc.) without leads re-opened as Fresh. */
+export function excludeReopenedFresh(query: any) {
+  return query.or(CRM_NOT_FRESH_OR);
 }
 
 /**
@@ -113,15 +122,16 @@ export function leadMatchesCrmQueueFilter(lead: any, filter: string | null | und
   if (!f || f === 'all') return true;
   const result = String(lead?.coupon_meta?.last_call_result || '').trim().toUpperCase();
   const status = String(lead?.status || '').trim().toUpperCase();
-  if (f === 'new' || f === 'fresh') return status === 'NEW' && (!result || result === 'FRESH');
+  if (f === 'new' || f === 'fresh') return result === 'FRESH' || (status === 'NEW' && !result);
+  const reopened = result === 'FRESH';
   if (f === 'ringing') return result === 'RINGING';
   if (f === 'interested') return result === 'INTERESTED';
   if (f === 'will_visit') return result === 'WILL_VISIT';
-  if (f === 'booking_confirmed') return status === 'VALIDATED';
-  if (f === 'booked') return ['VALIDATED', 'ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'COMPLETED'].includes(status);
-  if (f === 'in_service') return status === 'IN_PROGRESS';
-  if (f === 'service_done') return status === 'COMPLETED';
-  if (f === 'lost' || f === 'rejected') return status === 'REJECTED';
+  if (f === 'booking_confirmed') return !reopened && status === 'VALIDATED';
+  if (f === 'booked') return !reopened && ['VALIDATED', 'ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'COMPLETED'].includes(status);
+  if (f === 'in_service') return !reopened && status === 'IN_PROGRESS';
+  if (f === 'service_done') return !reopened && status === 'COMPLETED';
+  if (f === 'lost' || f === 'rejected') return !reopened && status === 'REJECTED';
   if (f === 'callback' || f === 'followup' || f === 'follow_up') {
     return result === 'CALLBACK' && !['IN_PROGRESS', 'COMPLETED', 'READY_FOR_DELIVERY', 'DELIVERED', 'CLOSED', 'CANCELLED', 'REJECTED'].includes(status);
   }
@@ -149,9 +159,9 @@ export function applyCrmQueueStatusFilter(
   if (f === 'ringing') return query.filter('coupon_meta->>last_call_result', 'eq', 'RINGING');
   if (f === 'interested') return query.filter('coupon_meta->>last_call_result', 'eq', 'INTERESTED');
   if (f === 'will_visit') return query.filter('coupon_meta->>last_call_result', 'eq', 'WILL_VISIT');
-  if (f === 'booking_confirmed') return query.eq('status', 'VALIDATED');
+  if (f === 'booking_confirmed') return excludeReopenedFresh(query.eq('status', 'VALIDATED'));
   if (f === 'booked') {
-    return query.in('status', [
+    return excludeReopenedFresh(query).in('status', [
       'VALIDATED',
       'ASSIGNED',
       'ACCEPTED',
@@ -159,10 +169,10 @@ export function applyCrmQueueStatusFilter(
       'COMPLETED',
     ]);
   }
-  if (f === 'in_service') return query.eq('status', 'IN_PROGRESS');
-  if (f === 'service_done') return query.eq('status', 'COMPLETED');
+  if (f === 'in_service') return excludeReopenedFresh(query.eq('status', 'IN_PROGRESS'));
+  if (f === 'service_done') return excludeReopenedFresh(query.eq('status', 'COMPLETED'));
   if (f === 'lost' || f === 'rejected') {
-    let next = query.eq('status', 'REJECTED');
+    let next = excludeReopenedFresh(query.eq('status', 'REJECTED'));
     const reason = String(lostReason || '').trim();
     if (reason) next = next.filter('coupon_meta->>last_lost_reason', 'eq', reason);
     return next;
@@ -197,7 +207,7 @@ function crmStatusOrClause(f: string, reason?: string | null): string {
   switch (f) {
     case 'new':
     case 'fresh':
-      return 'and(status.eq.NEW,or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.eq.FRESH))';
+      return `or(${CRM_FRESH_OR})`;
     case 'ringing':
       return 'coupon_meta->>last_call_result.eq.RINGING';
     case 'interested':
@@ -205,16 +215,18 @@ function crmStatusOrClause(f: string, reason?: string | null): string {
     case 'will_visit':
       return 'coupon_meta->>last_call_result.eq.WILL_VISIT';
     case 'booking_confirmed':
-      return 'status.eq.VALIDATED';
+      return `and(status.eq.VALIDATED,or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH))`;
     case 'booked':
-      return 'status.in.(VALIDATED,ASSIGNED,ACCEPTED,IN_PROGRESS,COMPLETED)';
+      return `and(status.in.(VALIDATED,ASSIGNED,ACCEPTED,IN_PROGRESS,COMPLETED),or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH))`;
     case 'in_service':
-      return 'status.eq.IN_PROGRESS';
+      return `and(status.eq.IN_PROGRESS,or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH))`;
     case 'service_done':
-      return 'status.eq.COMPLETED';
+      return `and(status.eq.COMPLETED,or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH))`;
     case 'lost':
     case 'rejected':
-      return r ? `and(status.eq.REJECTED,coupon_meta->>last_lost_reason.eq."${r}")` : 'status.eq.REJECTED';
+      return r
+        ? `and(status.eq.REJECTED,coupon_meta->>last_lost_reason.eq."${r}",or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH))`
+        : `and(status.eq.REJECTED,or(coupon_meta->>last_call_result.is.null,coupon_meta->>last_call_result.neq.FRESH))`;
     case 'callback':
     case 'followup':
     case 'follow_up':

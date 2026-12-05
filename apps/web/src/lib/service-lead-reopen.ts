@@ -1415,6 +1415,64 @@ function pickCanonicalLeadForPhone(siblings: any[]): any | null {
   })[0];
 }
 
+function blankish(v: unknown): boolean {
+  const s = String(v ?? '').trim();
+  return !s || s.toUpperCase() === 'NA' || s === '[]' || s === '{}';
+}
+
+/**
+ * Merge keeps what the telecaller already did on the older lead: its Activity rows,
+ * notes, telecaller remark, pricing link, call count and any profile fields the
+ * winner is still missing. Winner values always win when both have one.
+ */
+function carryLoserDataIntoWinner(
+  winner: any,
+  winnerMeta: Record<string, unknown>,
+  losers: any[],
+): { meta: Record<string, unknown>; columns: Record<string, unknown> } {
+  const meta = { ...winnerMeta };
+  const columns: Record<string, unknown> = {};
+  const history: any[] = Array.isArray(meta.profile_history) ? [...(meta.profile_history as any[])] : [];
+  const seen = new Set(history.map((h) => `${h?.at}|${h?.event}|${h?.summary}`));
+  let calls = Number(winner.total_calls || 0) || 0;
+  const fillCols = [
+    'notes',
+    'vehicle_number',
+    'vehicle_make',
+    'vehicle_model',
+    'workshop_id',
+    'pincode',
+    'city',
+    'customer_address',
+    'pickup_address',
+    'service_type_ids',
+    'subservice_ids',
+  ];
+  const fillMeta = ['telecaller_remarks', 'pricing_share', 'area', 'pickup_area', 'flat_number', 'pickup_flat', 'landmark', 'pickup_landmark'];
+  // Newest loser first, so its values are preferred over older ones.
+  const sorted = [...losers].sort((a, b) => leadRecencyMs(b) - leadRecencyMs(a));
+  for (const loser of sorted) {
+    const lm = loser.coupon_meta && typeof loser.coupon_meta === 'object' ? (loser.coupon_meta as Record<string, any>) : {};
+    for (const h of Array.isArray(lm.profile_history) ? lm.profile_history : []) {
+      const key = `${h?.at}|${h?.event}|${h?.summary}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      history.push(h);
+    }
+    calls += Number(loser.total_calls || 0) || 0;
+    for (const col of fillCols) {
+      if (blankish(winner[col]) && columns[col] === undefined && !blankish(loser[col])) columns[col] = loser[col];
+    }
+    for (const key of fillMeta) {
+      if (blankish(meta[key]) && !blankish(lm[key])) meta[key] = lm[key];
+    }
+  }
+  history.sort((a, b) => (Date.parse(b?.at || '') || 0) - (Date.parse(a?.at || '') || 0));
+  meta.profile_history = history.slice(0, 50);
+  if (calls > (Number(winner.total_calls || 0) || 0)) columns.total_calls = calls;
+  return { meta, columns };
+}
+
 export type ConsolidatePhoneDupesResult = {
   deletedIds: string[];
   /** Winner id → refreshed coupon_meta after history merge */
@@ -1441,7 +1499,7 @@ export async function consolidateDuplicateLeadsByPhones(
       const { data: siblings, error } = await supabaseAdmin
         .from('service_leads')
         .select(
-          'id, lead_number, status, customer_name, customer_phone, vehicle_number, vehicle_make, vehicle_model, is_incomplete, coupon_meta, created_at, updated_at, service_type, meta',
+          'id, lead_number, status, customer_name, customer_phone, vehicle_number, vehicle_make, vehicle_model, is_incomplete, coupon_meta, created_at, updated_at, service_type, meta, notes, total_calls, workshop_id, pincode, city, customer_address, pickup_address, service_type_ids, subservice_ids',
         )
         .or(phoneOrFilter(phone10))
         .is('deleted_at', null)
@@ -1470,6 +1528,8 @@ export async function consolidateDuplicateLeadsByPhones(
           : {};
 
       const nowIso = new Date().toISOString();
+      const carried = carryLoserDataIntoWinner(winner, meta, losers);
+      meta = carried.meta;
       for (const loser of losers) {
         const vehicle = [loser.vehicle_make, loser.vehicle_model, loser.vehicle_number]
           .map((v) => String(v || '').trim())
@@ -1519,7 +1579,7 @@ export async function consolidateDuplicateLeadsByPhones(
 
       const { error: winErr } = await supabaseAdmin
         .from('service_leads')
-        .update({ coupon_meta: meta, updated_at: nowIso })
+        .update({ ...carried.columns, coupon_meta: meta, updated_at: nowIso })
         .eq('id', winner.id);
       if (winErr) {
         console.warn('[consolidateDuplicateLeadsByPhones] winner history failed:', winErr.message);

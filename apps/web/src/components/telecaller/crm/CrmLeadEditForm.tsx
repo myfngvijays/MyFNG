@@ -66,6 +66,7 @@ import CrmFollowUpDateTime, { snapTimeToTenMinutes } from '@/components/telecall
 import { isoToIstParts, istDateTimeToIso } from '@/lib/telecaller/crmDateRange';
 import WhatsAppIcon from '@/components/icons/WhatsAppIcon';
 import { formatDateTime } from '@/lib/utils';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 const PIPELINE = [
   { id: 'FRESH', label: 'Fresh' },
@@ -1285,7 +1286,7 @@ export default function CrmLeadEditForm({
         city: leadData.city || '',
         pincode: leadData.pincode || '',
         
-        vehicle_number: leadData.vehicle_number || '',
+        vehicle_number: cleanVehicleNumber(leadData.vehicle_number),
         vehicle_make: leadData.vehicle_make || '',
         model_id: leadData.model_id || '',
         vehicle_model: leadData.vehicle_model || '',
@@ -3729,8 +3730,19 @@ export default function CrmLeadEditForm({
             }}
             onChange={(patch) => {
               touchLead();
-              setFormData((prev) => ({
+              setFormData((prev) => {
+                // Pickup address typed below also fills the top Area / Flat / Landmark
+                // when those are empty or were still mirroring the pickup value.
+                const mirror = (top: 'area' | 'flat_number' | 'landmark', pick: 'pickup_area' | 'pickup_flat' | 'pickup_landmark', v: string | undefined) => {
+                  if (v === undefined) return {};
+                  const cur = String(prev[top] || '');
+                  return !cur.trim() || cur === String(prev[pick] || '') ? { [top]: v } : {};
+                };
+                return {
                 ...prev,
+                ...mirror('area', 'pickup_area', patch.pickup_address),
+                ...mirror('flat_number', 'pickup_flat', patch.flat_number),
+                ...mirror('landmark', 'pickup_landmark', patch.landmark),
                 ...(patch.pickup_required !== undefined
                   ? { pickup_required: patch.pickup_required }
                   : {}),
@@ -3749,7 +3761,8 @@ export default function CrmLeadEditForm({
                 ...(patch.vehicle_number !== undefined
                   ? { vehicle_number: patch.vehicle_number }
                   : {}),
-              }));
+                };
+              });
             }}
             city={formData.city}
             cityId={formData.city_id}

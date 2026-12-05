@@ -8,7 +8,7 @@ import {
   isTelecallerCrmRole,
   normalizeRoleCode,
 } from '@/lib/telecaller/crmRoles';
-import { applyCrmNewLeadFilter } from '@/lib/telecaller/crmLeadFilters';
+import { applyCrmNewLeadFilter, excludeReopenedFresh } from '@/lib/telecaller/crmLeadFilters';
 import { healStuckRingingFromActivity } from '@/lib/telecaller/healLeadDispositions';
 import { healStaleFollowUps } from '@/lib/telecaller/crmFollowUpClose';
 import { aggregateTelecallerLeadOps } from '@/lib/telecaller/telecallerLeadOpsAggregate';
@@ -319,10 +319,10 @@ export async function GET(request: NextRequest) {
               '(IN_PROGRESS,COMPLETED,READY_FOR_DELIVERY,DELIVERED,CLOSED,CANCELLED,REJECTED)',
             ),
         ),
-      () => applyCreatedRange(leadBase().eq('status', 'VALIDATED')),
-      () => applyCreatedRange(leadBase().eq('status', 'IN_PROGRESS')),
-      () => applyCreatedRange(leadBase().eq('status', 'COMPLETED')),
-      () => applyCreatedRange(leadBase().eq('status', 'REJECTED')),
+      () => applyCreatedRange(excludeReopenedFresh(leadBase().eq('status', 'VALIDATED'))),
+      () => applyCreatedRange(excludeReopenedFresh(leadBase().eq('status', 'IN_PROGRESS'))),
+      () => applyCreatedRange(excludeReopenedFresh(leadBase().eq('status', 'COMPLETED'))),
+      () => applyCreatedRange(excludeReopenedFresh(leadBase().eq('status', 'REJECTED'))),
       () => applyFuRange(followUpBase().lte('next_follow_up_at', new Date().toISOString())),
       () => pendingFollowUpCount().gte('scheduled_time', todayStartIso).lte('scheduled_time', todayEndIso),
       () => pendingFollowUpCount(),

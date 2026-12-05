@@ -72,6 +72,7 @@ import BookingPriceCard from '@/components/telecaller/crm/BookingPriceCard';
 import { crmFetch } from '@/lib/telecaller/crmFetch';
 import { buildLeadShareClipboardText, DEFAULT_LEADSHARE_TEMPLATE } from '@/lib/telecaller/leadShareText';
 import toast from 'react-hot-toast';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 const BOOKING_ROW_BG = '#FEF3C7';
 
@@ -1323,7 +1324,7 @@ function TelecallerCrmLeadsContent() {
         const reg = String(lead.vehicle_number || '')
           .trim()
           .toUpperCase();
-        if (!reg || reg === 'NA' || reg === '—') return false;
+        if (!cleanVehicleNumber(reg)) return false;
       }
       if (advHasCoupon) {
         const code = String(lead.coupon_code || lead.coupon_meta?.coupon_code || '').trim();
@@ -2824,7 +2825,7 @@ function TelecallerCrmLeadsContent() {
                       lead.problem_description ||
                       '—';
                     const regNo = String(lead.vehicle_number || '').trim().toUpperCase();
-                    const regDisplay = regNo && regNo !== 'NA' ? regNo : '—';
+                    const regDisplay = cleanVehicleNumber(regNo);
                     const makeModel =
                       [lead.vehicle_make, lead.vehicle_model]
                         .map((v) => String(v || '').trim())

@@ -8,6 +8,8 @@ import { loadPushFirebaseConfig } from '@/lib/push/firebaseConfigStore';
 const PUSH_TTL_MS = 45_000;
 /** Leave a few seconds of that window for the phone to pick the call up. */
 const REUSE_PENDING_MS = 35_000;
+/** Same dial pressed twice (double click) — longer gaps are a real redial. */
+const REUSE_RINGING_MS = 10_000;
 
 type DialPushInput = {
   telecallerId: string;
@@ -106,7 +108,13 @@ export async function sendPhoneDial(input: DialPushInput): Promise<{
       .eq('call_status', 'DEVICE_PENDING');
   }
 
-  if (activeRow?.id && !pendingExpired && !input.alreadyDialed) {
+  // A RINGING row is a dial that already reached the phone. Pressing Call again after
+  // that is a new attempt and gets its own Activity row; only a quick double press reuses it.
+  const ringingIsNewDial =
+    activeRow?.call_status === 'RINGING' &&
+    Date.now() - new Date(String(activeRow.created_at)).getTime() > REUSE_RINGING_MS;
+
+  if (activeRow?.id && !pendingExpired && !ringingIsNewDial && !input.alreadyDialed) {
     callLogId = String(activeRow.id);
     reusedActive = true;
     if (!leadId && activeRow.lead_id) {

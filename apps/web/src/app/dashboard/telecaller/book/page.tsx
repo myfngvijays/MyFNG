@@ -7,6 +7,7 @@ import DashboardLayout from '@/components/DashboardLayout';
 import CrmCarSearch from '@/components/telecaller/crm/CrmCarSearch';
 import CrmBookingCatalog, { type CrmCatalogSelection } from '@/components/telecaller/crm/CrmBookingCatalog';
 import CrmPickupVisitStep from '@/components/telecaller/crm/CrmPickupVisitStep';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 import LeadTagsPanel from '@/components/telecaller/crm/LeadTagsPanel';
 import CrmReferredByField from '@/components/telecaller/crm/CrmReferredByField';
 import { serializeReferredBy, type CrmReferredBy } from '@/lib/telecaller/crmLeadReference';
@@ -302,6 +303,7 @@ function TelecallerCrmBookContent() {
               'pickup_address',
             ] as const;
             for (const key of keys) {
+              if (key === 'vehicle_number' && !cleanVehicleNumber(fill[key])) continue;
               if (!String(prev[key] || '').trim() && fill[key]) next[key] = String(fill[key]);
             }
             return next;

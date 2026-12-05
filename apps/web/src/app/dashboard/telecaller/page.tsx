@@ -60,6 +60,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 type Kpis = {
   total_leads?: number;
@@ -579,7 +580,7 @@ export default function TelecallerCrmHomePage() {
                               {hit.customer_name || 'Unnamed lead'}
                             </p>
                             <p className="truncate text-xs text-slate-500">
-                              {[hit.customer_phone, hit.lead_number, hit.vehicle_number, hit.vehicle_model]
+                              {[hit.customer_phone, hit.lead_number, cleanVehicleNumber(hit.vehicle_number), hit.vehicle_model]
                                 .filter(Boolean)
                                 .join(' · ')}
                             </p>
@@ -1064,7 +1065,7 @@ export default function TelecallerCrmHomePage() {
                   <ul className="divide-y divide-[#BFDBFE]/60">
                     {inServiceLeads.map((lead) => {
                       const name = formatDashName(lead.customer_name);
-                      const line = [lead.vehicle_number, lead.vehicle_make, lead.vehicle_model, lead.city]
+                      const line = [cleanVehicleNumber(lead.vehicle_number), lead.vehicle_make, lead.vehicle_model, lead.city]
                         .filter(Boolean)
                         .join(' · ') || 'In service';
                       return (

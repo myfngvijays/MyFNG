@@ -7,6 +7,7 @@ import { getCrmDashboardBase } from '@/lib/telecaller/crmRoles';
 import { CRM_DIAL_SESSION_POLL_MS } from '@/lib/telecaller/crmPollIntervals';
 import { webCrmPollsPaused } from '@/lib/telecaller/crmClientPoll';
 import { LeadBrainStrip } from '@/components/telecaller/crm/LeadBrainCard';
+import { cleanVehicleNumber } from '@/lib/vehicleNumber';
 
 type DialLead = {
   id?: string | null;
@@ -30,7 +31,7 @@ type CallerCard = {
 };
 
 function vehicleLine(lead?: DialLead | null): string {
-  return [lead?.vehicle_make, lead?.vehicle_model, lead?.vehicle_number]
+  return [lead?.vehicle_make, lead?.vehicle_model, cleanVehicleNumber(lead?.vehicle_number)]
     .map((v) => String(v || '').trim())
     .filter(Boolean)
     .join(' ');
