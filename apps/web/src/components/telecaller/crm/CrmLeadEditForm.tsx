@@ -61,6 +61,7 @@ import {
   type CrmReferredBy,
 } from '@/lib/telecaller/crmLeadReference';
 import CrmPickupVisitStep from '@/components/telecaller/crm/CrmPickupVisitStep';
+import LeadSummaryCard from '@/components/telecaller/crm/LeadSummaryCard';
 import CrmWorkshopPicker from '@/components/telecaller/crm/CrmWorkshopPicker';
 import CrmFollowUpDateTime, { snapTimeToTenMinutes } from '@/components/telecaller/crm/CrmFollowUpDateTime';
 import { isoToIstParts, istDateTimeToIso } from '@/lib/telecaller/crmDateRange';
@@ -2907,6 +2908,22 @@ export default function CrmLeadEditForm({
               : 'space-y-4'
         }
       >
+        {/* Customer Details on the left, Lead summary beside it at the same height (stacks on narrow panels). */}
+        <div
+          className={
+            sidePanel
+              ? 'space-y-3'
+              : `grid items-stretch ${bookingsPanelStyle ? 'gap-2.5' : 'gap-4'} lg:grid-cols-[minmax(0,1fr)_minmax(260px,320px)]`
+          }
+        >
+        {sidePanel ? null : (
+          <div className="relative min-w-0 min-h-[120px] lg:order-2">
+            <div className="lg:absolute lg:inset-0">
+              <LeadSummaryCard leadId={leadId} lead={lead} className="h-full overflow-y-auto" />
+            </div>
+          </div>
+        )}
+        <div className="min-w-0 lg:order-1">
         <SectionCard title="Customer Details" icon={User} tone="emerald" compact={bookingsPanelStyle}>
           <div
             className={
@@ -3067,6 +3084,9 @@ export default function CrmLeadEditForm({
             ) : null}
           </div>
         </SectionCard>
+        </div>
+        {sidePanel ? <LeadSummaryCard leadId={leadId} lead={lead} /> : null}
+        </div>
 
         <SectionCard title="Vehicle Details" icon={Car} tone="sky" compact={bookingsPanelStyle}>
           <div
