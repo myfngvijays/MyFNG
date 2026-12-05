@@ -222,6 +222,59 @@ export async function GET(request: NextRequest) {
           : LEAD_LIST_SELECT;
     // "+ Add condition" filters (fields + activities), sent as JSON.
     const conditionPlan = await buildLeadConditionPlan(db, parseLeadConditions(sp.get('conditions')));
+
+    // Source tiles: count every lead matching the list filters (not capped at one 1000-row page).
+    // The source filter itself is left out — the tiles are the per-source split of the current view.
+    if (wantOverview) {
+      const OVERVIEW_PAGE = 1000;
+      const OVERVIEW_MAX_PAGES = 60;
+      const overviewPage = (pageIndex: number) => {
+        let oq = db.from('service_leads').select(OVERVIEW_SELECT + conditionPlan.select);
+        oq = applyAssigneeScope(oq).order(orderCol, { ascending: false }).order('id', { ascending: false });
+        oq = oq.is('deleted_at', null);
+        if (status) oq = oq.eq('status', status.toUpperCase());
+        if (city) oq = applyCityFilter(oq, city);
+        if (priority) oq = applyPriorityFilter(oq, priority);
+        if (workshopId) oq = oq.eq('workshop_id', workshopId);
+        if (!hasRecording) oq = applyCrmLeadDateRange(oq, filter, from, to, dateField);
+        oq = applyCrmQueueStatusFilter(oq, filter, statusReason, otherReason);
+        oq = conditionPlan.apply(oq);
+        if (q) oq = oq.or(crmLeadSearchOr(q));
+        return oq.range(pageIndex * OVERVIEW_PAGE, pageIndex * OVERVIEW_PAGE + OVERVIEW_PAGE - 1);
+      };
+      let all: any[] = [];
+      for (let pageIndex = 0; pageIndex < OVERVIEW_MAX_PAGES; pageIndex += 5) {
+        const batch = await Promise.all(
+          [0, 1, 2, 3, 4].map((k) => overviewPage(pageIndex + k)),
+        );
+        let done = false;
+        for (const res of batch) {
+          if (res.error) return NextResponse.json({ error: res.error.message }, { status: 400 });
+          const rows = (res.data || []) as any[];
+          all = all.concat(rows);
+          if (rows.length < OVERVIEW_PAGE) done = true;
+        }
+        if (done) break;
+      }
+      let scoped: Record<string, any>[] = stripConditionKeys(all, conditionPlan.aliases).map((row: any) =>
+        enrichBookingLead(row),
+      );
+      if (couponFilter !== 'ALL') scoped = filterBookingLeads(scoped, { source: 'ALL', hasCoupon: couponFilter });
+      if (triggerFilter) {
+        scoped = scoped.filter((row: any) => {
+          const meta = row?.coupon_meta && typeof row.coupon_meta === 'object' ? row.coupon_meta : {};
+          const id = String(meta.message_trigger_id || '').trim();
+          const label = String(meta.message_trigger_label || '').trim();
+          if (triggerFilter === 'NONE') return !id && !label;
+          return id === triggerFilter || label === triggerFilter;
+        });
+      }
+      return NextResponse.json({
+        success: true,
+        overview: computeServiceLeadOverview(scoped),
+        total: scoped.length,
+      });
+    }
     let query = db.from('service_leads').select(listSelect + conditionPlan.select, {
       count: wantOverview ? undefined : 'exact',
     });

@@ -53,7 +53,11 @@ import {
   RefreshCw,
   Crown,
 } from 'lucide-react';
-import BookingsLeadsChartPanel from '@/components/admin/BookingsLeadsChartPanel';
+import BookingsLeadsChartPanel, {
+  chartDimensionLabel,
+  leadMatchesChartBucket,
+  type ChartDimension,
+} from '@/components/admin/BookingsLeadsChartPanel';
 import ManagerBulkActionsBar from '@/components/telecaller/crm/ManagerBulkActionsBar';
 import WhatsAppIcon from '@/components/icons/WhatsAppIcon';
 import CrmDatePickerModal from '@/components/telecaller/crm/CrmDatePickerModal';
@@ -758,6 +762,12 @@ function TelecallerCrmLeadsContent() {
   const [advHasPhone, setAdvHasPhone] = useState(false);
   const [advOverdueReminder, setAdvOverdueReminder] = useState(false);
   const [viewMode, setViewMode] = useState<'list' | 'chart'>('list');
+  /** Chart bar clicked → list shows just those leads (taken from the chart's full load). */
+  const [chartDrill, setChartDrill] = useState<{
+    dimension: ChartDimension;
+    key: string;
+    rows: any[];
+  } | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pageSize, setPageSize] = useState<25 | 50 | 75 | 100>(25);
   const [page, setPage] = useState(1);
@@ -1300,6 +1310,7 @@ function TelecallerCrmLeadsContent() {
   }, [openLeadId, closeLead]);
 
   const displayedLeads = useMemo(() => {
+    if (chartDrill && viewMode === 'list') return chartDrill.rows;
     const base = leads.filter((lead) => {
       if (advIncomplete && !lead.is_incomplete) return false;
       if (advFollowUp) {
@@ -1340,6 +1351,30 @@ function TelecallerCrmLeadsContent() {
     selectedOnly,
     selectedIds,
     filter,
+    chartDrill,
+    viewMode,
+  ]);
+
+  // Any filter change drops the chart drill-down.
+  useEffect(() => {
+    setChartDrill(null);
+  }, [
+    filter,
+    lostReason,
+    otherReason,
+    appliedQ,
+    city,
+    priority,
+    telecallerId,
+    unassignedOnly,
+    sourceFilter,
+    couponFilter,
+    triggerFilter,
+    conditionsKey,
+    datePreset,
+    customStart,
+    customEnd,
+    dateField,
   ]);
 
   const persistDate = (next: {
@@ -1420,17 +1455,30 @@ function TelecallerCrmLeadsContent() {
     };
   }, [isLeadManager]);
 
+  // Source tiles follow the same filters as the list (all but the source pick itself).
   useEffect(() => {
     if (!isLeadManager || !prefsReady || loading) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       const range = resolveCrmDateRange(datePreset, customStart, customEnd);
-      const params = new URLSearchParams({ overview: '1', limit: '4000' });
-      if (!range.allTime) {
+      const params = new URLSearchParams({ overview: '1' });
+      if (appliedQ.trim()) params.set('q', appliedQ.trim());
+      if (filter && filter !== 'all') params.set('filter', filter);
+      if (pickedStatuses.includes('lost') && lostReason.trim()) params.set('lost_reason', lostReason.trim());
+      if (pickedStatuses.includes('other') && otherReason.trim()) params.set('other_reason', otherReason.trim());
+      if (city.trim()) params.set('city', city.trim());
+      if (priority.trim()) params.set('priority', priority.trim());
+      if (dateField === 'modified') params.set('date_field', 'updated_at');
+      if (telecallerId.trim()) params.set('telecaller_id', telecallerId.trim());
+      if (unassignedOnly) params.set('unassigned', '1');
+      if (couponFilter && couponFilter !== 'ALL') params.set('has_coupon', couponFilter);
+      if (triggerFilter) params.set('trigger', triggerFilter);
+      if (conditionsKey) params.set('conditions', conditionsKey);
+      if (advHasRecording) params.set('has_recording', '1');
+      else if (!range.allTime) {
         params.set('from', range.start);
         params.set('to', range.end);
       }
-      if (dateField === 'modified') params.set('date_field', 'updated_at');
       fetch(`/api/telecaller/crm/leads?${params.toString()}`)
         .then((res) => res.json())
         .then((json) => {
@@ -1445,7 +1493,28 @@ function TelecallerCrmLeadsContent() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isLeadManager, prefsReady, loading, datePreset, customStart, customEnd, dateField]);
+  }, [
+    isLeadManager,
+    prefsReady,
+    loading,
+    datePreset,
+    customStart,
+    customEnd,
+    dateField,
+    appliedQ,
+    filter,
+    pickedStatuses,
+    lostReason,
+    otherReason,
+    city,
+    priority,
+    telecallerId,
+    unassignedOnly,
+    couponFilter,
+    triggerFilter,
+    conditionsKey,
+    advHasRecording,
+  ]);
 
   const exportLeadsCsv = () => {
     const range = resolveCrmDateRange(datePreset, customStart, customEnd);
@@ -2013,11 +2082,38 @@ function TelecallerCrmLeadsContent() {
             <LeadsSavedViews snapshot={viewSnapshot} onApply={applySavedView} />
           </div>
         </div>
-        <p className="px-1 text-sm font-bold text-slate-700">
-          {totalLeads === 0
-            ? 'Showing 0 of 0'
-            : `Showing ${pageStart.toLocaleString('en-IN')}–${pageEnd.toLocaleString('en-IN')} of ${totalLeads.toLocaleString('en-IN')}`}
-        </p>
+        {chartDrill && viewMode === 'list' ? (
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            <span className="inline-flex items-center gap-2 rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-800 ring-1 ring-violet-200">
+              Chart: {chartDimensionLabel(chartDrill.dimension)} → {chartDrill.key} ·{' '}
+              {chartDrill.rows.length.toLocaleString('en-IN')} leads
+              <button
+                type="button"
+                className="rounded-full px-1 font-bold hover:bg-violet-100"
+                aria-label="Clear chart filter"
+                onClick={() => setChartDrill(null)}
+              >
+                ×
+              </button>
+            </span>
+            <button
+              type="button"
+              className="text-xs font-semibold text-blue-700 hover:underline"
+              onClick={() => {
+                setChartDrill(null);
+                setViewMode('chart');
+              }}
+            >
+              Back to chart
+            </button>
+          </div>
+        ) : (
+          <p className="px-1 text-sm font-bold text-slate-700">
+            {totalLeads === 0
+              ? 'Showing 0 of 0'
+              : `Showing ${pageStart.toLocaleString('en-IN')}–${pageEnd.toLocaleString('en-IN')} of ${totalLeads.toLocaleString('en-IN')}`}
+          </p>
+        )}
 
         {isLeadManager && overview ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
@@ -2588,7 +2684,18 @@ function TelecallerCrmLeadsContent() {
             <BookingsLeadsChartPanel
               leads={displayedLeads}
               showManagerDimensions={isLeadManager}
-              onViewLeads={() => setViewMode('list')}
+              onViewLeads={() => {
+                setChartDrill(null);
+                setViewMode('list');
+              }}
+              onBarClick={({ dimension, key, count }) => {
+                const rows = displayedLeads.filter((lead) =>
+                  leadMatchesChartBucket(lead, dimension, key, displayedLeads),
+                );
+                setChartDrill({ dimension, key, rows });
+                setViewMode('list');
+                toast.success(`Opened ${count.toLocaleString('en-IN')} lead${count === 1 ? '' : 's'} · ${key}`);
+              }}
               totalOverride={displayedLeads.length}
             />
           )
@@ -2602,7 +2709,7 @@ function TelecallerCrmLeadsContent() {
           </div>
         ) : (
           <>
-            {leadsPager}
+            {chartDrill ? null : leadsPager}
             {/* One table, TeleCRM style: extra columns append after Modified and the row slides */}
             <div ref={leadsTableRef} className="leads-hscroll hidden w-full min-w-0 overflow-x-auto rounded-xl border border-slate-200 bg-white xl:block">
               <table
@@ -3042,7 +3149,7 @@ function TelecallerCrmLeadsContent() {
               })}
             </div>
 
-            {leadsPager}
+            {chartDrill ? null : leadsPager}
           </>
         )}
       </div>
