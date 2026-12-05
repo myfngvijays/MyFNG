@@ -4,6 +4,8 @@ import {
 } from '@/lib/telecaller/leadDisplayStatus';
 import { logLeadAssignActivity, resolveTelecallerDisplayName } from '@/lib/telecaller/leadActivityAudit';
 import { logTelecallerLeadTransfer } from '@/lib/telecaller/logLeadTransfer';
+import { queueLeadStatusApis } from '@/lib/crm/serviceDoneWebhook';
+import { normalizeCrmResult } from '@/lib/crm/apiTemplateShared';
 
 type LeadRow = {
   id: string;
@@ -85,6 +87,10 @@ export async function patchLeadsBulk(
         continue;
       }
       updated += 1;
+
+      // Bulk move into Service Done → post to myfngautocare, same as a single save.
+      const nextResult = (patch.coupon_meta as Record<string, unknown> | undefined)?.last_call_result;
+      if (normalizeCrmResult(nextResult) === 'SERVICE_DONE') queueLeadStatusApis(db, lead.id, prevMeta.last_call_result, nextResult, input.actorName);
 
       const bulkNote = `Bulk edit by ${input.actorName}`;
       if (assigneeChanged && nextAssignee) {

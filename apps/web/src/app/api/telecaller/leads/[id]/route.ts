@@ -143,7 +143,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     const body = await request.json().catch(() => ({}));
-    let skipServiceDoneApi = false;
+    let restoredServiceDone = false;
     if (body?.disposition_only === true) {
       const prevMeta =
         (existingLead as any)?.coupon_meta && typeof (existingLead as any).coupon_meta === 'object'
@@ -163,18 +163,18 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       if (reconfirmApplied.error) {
         return NextResponse.json({ error: reconfirmApplied.error }, { status: 400 });
       }
-      skipServiceDoneApi = reconfirmApplied.skipAutocareApi;
+      restoredServiceDone = reconfirmApplied.restored;
       const visitDraft =
-        skipServiceDoneApi && reconfirmApplied.meta
+        restoredServiceDone && reconfirmApplied.meta
           ? { ...reconfirmApplied.meta, service_done_reconfirm: true }
           : reconfirmApplied.meta;
       const nextMeta = withServiceVisit(prevMeta, visitDraft);
-      if (skipServiceDoneApi) {
+      if (restoredServiceDone) {
         const hist = Array.isArray(nextMeta.profile_history) ? nextMeta.profile_history : [];
         nextMeta.profile_history = [
           {
             at: new Date().toISOString(),
-            summary: 'Service Done restored (purani date, autocare skip)',
+            summary: 'Service Done restored (purani date) · autocare par dubara bheja',
             status: 'SERVICE_DONE',
             event: 'FIELDS',
             by: String(userProfile?.full_name || '').trim() || undefined,
@@ -262,7 +262,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         (prevMeta as any).last_call_result,
         nextMeta.last_call_result,
         String(userProfile?.full_name || '').trim() || null,
-        { skipServiceDoneApi, prevLead: existingLead as Record<string, any> },
+        // Restore (WhatsApp / dubara Fresh) also re-posts to autocare, like TeleCRM.
+        { prevLead: existingLead as Record<string, any> },
       );
       let whatsapp: { sent?: boolean; skipped?: boolean; skipReason?: string } | null = null;
       const nextCall = String(nextMeta.last_call_result || '').toUpperCase();
@@ -698,7 +699,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       };
     }
 
-    skipServiceDoneApi = Boolean(body?.service_done_reconfirm);
+    restoredServiceDone = Boolean(body?.service_done_reconfirm);
     const gateMetaIn =
       update.coupon_meta && typeof update.coupon_meta === 'object'
         ? ({ ...(update.coupon_meta as Record<string, any>) } as Record<string, any>)
@@ -720,16 +721,16 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (reconfirmApplied.error) {
       return NextResponse.json({ error: reconfirmApplied.error }, { status: 400 });
     }
-    skipServiceDoneApi = reconfirmApplied.skipAutocareApi;
+    restoredServiceDone = reconfirmApplied.restored;
     if (update.coupon_meta && typeof update.coupon_meta === 'object') {
       update.coupon_meta = reconfirmApplied.meta;
-      if (skipServiceDoneApi) {
+      if (restoredServiceDone) {
         const cm = update.coupon_meta as Record<string, any>;
         const hist = Array.isArray(cm.profile_history) ? cm.profile_history : [];
         cm.profile_history = [
           {
             at: nowIso,
-            summary: 'Service Done restored (purani date, autocare skip)',
+            summary: 'Service Done restored (purani date) · autocare par dubara bheja',
             status: 'SERVICE_DONE',
             event: 'FIELDS',
             by: String(userProfile?.full_name || '').trim() || undefined,
@@ -1039,8 +1040,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     // Service Done → workshop-leads panel on the website.
     if (update.coupon_meta && typeof update.coupon_meta === 'object') {
+      // Restore (WhatsApp / dubara Fresh) also re-posts to autocare, like TeleCRM.
       queueLeadStatusApis(db, leadId, prevCall, nextCall, String(userProfile?.full_name || '').trim() || null, {
-        skipServiceDoneApi,
         prevLead: existingLead as Record<string, any>,
       });
     }

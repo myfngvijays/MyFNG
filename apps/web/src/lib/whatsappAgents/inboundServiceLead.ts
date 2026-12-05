@@ -72,6 +72,8 @@ const OPEN_STATUSES = [
 ];
 
 const CLOSED_STATUSES = new Set(['CANCELLED', 'COMPLETED', 'DELIVERED', 'REJECTED']);
+/** Finished-service statuses: a new WhatsApp message re-opens this lead as Fresh instead of a new lead. */
+const SERVICE_DONE_STATUSES = ['COMPLETED', 'WORK_COMPLETED', 'QC_PENDING', 'DELIVERED', 'CLOSED'];
 
 function normalizePhone10(phone: string): string {
   return String(phone || '').replace(/\D/g, '').slice(-10);
@@ -367,6 +369,26 @@ export async function ensureWhatsAppInboundServiceLead(
 
   if (findErr) {
     console.warn('[whatsapp-inbound-lead] find failed:', findErr.message);
+  }
+
+  // Service Done / delivered lead (any age) → same lead goes back to Fresh, like TeleCRM.
+  if (!(existingRows || []).length) {
+    const done = await supabaseAdmin
+      .from('service_leads')
+      .select(
+        `id, lead_number, status, coupon_meta, created_from, lead_source, customer_phone, assigned_telecaller_id,
+         customer_name, customer_email, vehicle_number, vehicle_make, vehicle_model, vehicle_variant,
+         city, pincode, customer_address, pickup_address`,
+      )
+      .or(
+        `customer_phone.eq.${phone10},customer_phone.eq.91${phone10},customer_phone.ilike.%${phone10}`,
+      )
+      .in('status', SERVICE_DONE_STATUSES)
+      .is('deleted_at', null)
+      .order('updated_at', { ascending: false })
+      .limit(1);
+    if (done.error) console.warn('[whatsapp-inbound-lead] service-done lookup failed:', done.error.message);
+    else if (done.data?.length) existingRows = done.data;
   }
 
   const existing = (existingRows || [])[0] || null;

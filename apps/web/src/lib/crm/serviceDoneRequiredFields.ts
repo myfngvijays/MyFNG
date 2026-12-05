@@ -53,7 +53,7 @@ export function parseLeadServiceIds(lead: ServiceDoneLeadSnapshot): string[] {
   return out;
 }
 
-/** Requires full profile before first/posting Service Done (not on "restore purani date"). */
+/** Requires full profile before every Service Done that posts to autocare (restore included). */
 export function mustValidateServiceDoneProfile(input: {
   prevResult?: unknown;
   nextMeta: Record<string, any>;
@@ -61,13 +61,6 @@ export function mustValidateServiceDoneProfile(input: {
   serviceDoneReconfirm?: boolean;
 }): boolean {
   if (!isServiceDoneResult(input.nextMeta.last_call_result)) return false;
-  if (
-    input.serviceDoneReconfirm ||
-    input.serviceDoneMode === 'restore' ||
-    isServiceDoneReconfirmOnly(input.nextMeta)
-  ) {
-    return false;
-  }
   const prev = normalizeCrmResult(input.prevResult);
   const next = normalizeCrmResult(input.nextMeta.last_call_result);
   if (prev !== 'SERVICE_DONE') return true;
@@ -84,8 +77,8 @@ export function serviceDoneRequiredFieldLabels(lead: ServiceDoneLeadSnapshot): s
   if (!reg || reg === 'PENDING' || reg === 'NA') missing.push('Car number');
   if (!str(lead.vehicle_make) && !str(lead.vehicle_model)) missing.push('Car model');
   if (!str(lead.workshop_id)) missing.push('Workshop');
-  const pkgIds = parseLeadServiceIds(lead);
-  if (!pkgIds.length && !str(lead.service_type)) missing.push('Service package');
+  // Package must be picked from the list; free text like "Car Service" / "WhatsApp Enquiry" is not enough.
+  if (!parseLeadServiceIds(lead).length) missing.push('Service package');
   return missing;
 }
 
@@ -142,6 +135,10 @@ export function serviceDoneRequiredFieldsMessage(
 ): string | null {
   if (!mustValidateServiceDoneProfile(gate)) return null;
   const missing = serviceDoneRequiredFieldLabels(lead);
+  const restore =
+    gate.serviceDoneReconfirm || gate.serviceDoneMode === 'restore' || isServiceDoneReconfirmOnly(gate.nextMeta);
+  // Restore uses the earlier service date; every other Service Done needs a date picked.
+  if (!restore && !/^\d{4}-\d{2}-\d{2}/.test(str(gate.nextMeta.service_done_at))) missing.push('Service date');
   if (!missing.length) return null;
   return `Service Done ke liye ye fill karein: ${missing.join(', ')}.`;
 }

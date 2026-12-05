@@ -155,21 +155,21 @@ export function repeatServiceDoneGateMessage(input: GateInput): string | null {
   return repeatRequiredBeforeServiceDone(input) ? REPEAT_REQUIRED_FOR_SERVICE_DONE : null;
 }
 
-/** Merge reconfirm save: prior date, no repeat, strip one-shot flag before persist. */
+/** Merge reconfirm save: prior date, no repeat, strip one-shot flag before persist. Autocare is still re-posted. */
 export function applyServiceDoneReconfirm(
   prevMeta: Record<string, any>,
   nextMeta: Record<string, any>,
-): { meta: Record<string, any>; skipAutocareApi: boolean; error?: string } {
+): { meta: Record<string, any>; restored: boolean; error?: string } {
   if (!isServiceDoneReconfirmOnly(nextMeta)) {
-    return { meta: nextMeta, skipAutocareApi: false };
+    return { meta: nextMeta, restored: false };
   }
   const prior = resolveCanonicalServiceDoneYmd(prevMeta);
-  if (!prior) return { meta: nextMeta, skipAutocareApi: false, error: RECONFIRM_NO_PRIOR_DATE };
+  if (!prior) return { meta: nextMeta, restored: false, error: RECONFIRM_NO_PRIOR_DATE };
   const meta = { ...nextMeta };
   meta.service_done_at = prior;
   meta.repeat_customer = false;
   delete meta.service_done_reconfirm;
-  return { meta, skipAutocareApi: true };
+  return { meta, restored: true };
 }
 
 /** Server PATCH — load phone-level repeat hint when checkbox is off. */

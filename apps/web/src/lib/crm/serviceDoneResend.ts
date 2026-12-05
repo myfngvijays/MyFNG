@@ -1,6 +1,5 @@
 import 'server-only';
 import { normalizeCrmResult } from '@/lib/crm/apiTemplateShared';
-import { isServiceDoneReconfirmOnly } from '@/lib/crm/repeatServiceDoneGate';
 import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
 import { dayYmd, serviceDoneIstLabel } from '@/lib/crm/serviceVisits';
 
@@ -35,45 +34,11 @@ export function priorWorkshopApiSent(meta: Record<string, any>): boolean {
 }
 
 /**
- * Same lead, another completed service → allow a new workshop-leads POST.
- * Repeat checkbox OR any earlier successful API send on this lead (first visit already went).
+ * TeleCRM rule: every time a lead moves INTO Service Done (first visit, WhatsApp-fresh → Service Done again,
+ * or a repeat visit) the workshop-leads API fires. myfngautocare decides insert vs update / repeat history.
  */
-export function allowAnotherServiceDoneApi(lead: Record<string, any>, meta: Record<string, any>): boolean {
-  if (!priorWorkshopApiSent(meta)) return true;
-  if (importedRepeatChecked(lead)) return true;
-  const visitKey = serviceDoneVisitKey(meta);
-  const sentVisitKey = String(meta.service_done_api_visit_at || '').trim().slice(0, 10);
-  if (visitKey && sentVisitKey && visitKey !== sentVisitKey) return true;
-  return false;
-}
-
-/** Block only when this exact service_done date was already posted successfully. */
-export function alreadySentThisServiceVisit(meta: Record<string, any>): boolean {
-  const visitKey = serviceDoneVisitKey(meta);
-  const sentVisitKey = String(meta.service_done_api_visit_at || '').trim().slice(0, 10);
-  return Boolean(visitKey && sentVisitKey && visitKey === sentVisitKey);
-}
-
-export function becameServiceDone(prevResult: unknown, nextResult: unknown): boolean {
-  const prev = normalizeCrmResult(prevResult);
-  const next = normalizeCrmResult(nextResult);
-  return next === 'SERVICE_DONE' && prev !== 'SERVICE_DONE';
-}
-
-/** Bypass send_once / allow another autocare row (repeat or already posted once). */
-export function isReServiceDoneSend(
-  prevResult: unknown,
-  nextResult: unknown,
-  lead: Record<string, any>,
-  meta: Record<string, any>,
-): boolean {
-  const prev = normalizeCrmResult(prevResult);
-  const next = normalizeCrmResult(nextResult);
-  if (next !== 'SERVICE_DONE') return false;
-  if (!allowAnotherServiceDoneApi(lead, meta)) return false;
-  if (alreadySentThisServiceVisit(meta)) return false;
-  if (prev !== 'SERVICE_DONE') return true;
-  return true;
+export function isReServiceDoneSend(prevResult: unknown, nextResult: unknown): boolean {
+  return normalizeCrmResult(nextResult) === 'SERVICE_DONE' && normalizeCrmResult(prevResult) !== 'SERVICE_DONE';
 }
 
 /** Whether workshop-leads API should run after this save. */
@@ -110,6 +75,20 @@ export function workshopBillAwaitingFields(
   };
 }
 
+/** Keys added earlier on top of the TeleCRM "Workshop-leads" payload; workshop-lead.php never needed them. */
+const NON_TELECRM_WORKSHOP_KEYS = [
+  'lead_number',
+  'service_done_date',
+  'visit_key',
+  'billtracking',
+  'bill_upload',
+  'bill_attached',
+  'pendingbillslink',
+  'force_new_visit',
+  'preserve_previous_visits',
+  'insert_new_won_row',
+] as const;
+
 export function isWorkshopLeadPhpUrl(url: string): boolean {
   return /workshop-lead\.php/i.test(String(url || ''));
 }
@@ -129,7 +108,6 @@ export function workshopLeadCanonicalFields(
   opts: { workshopName?: string | null; assigneeEmail?: string | null } = {},
 ): Record<string, string> {
   const meta = lead.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
-  const bill = workshopBillAwaitingFields(lead, meta);
   const address =
     str(lead.customer_address) ||
     str(lead.pickup_address) ||
@@ -156,10 +134,10 @@ export function workshopLeadCanonicalFields(
     carno: carNo.toUpperCase() === 'NA' ? '' : carNo.toUpperCase(),
     address,
     plan: str(meta.plan || meta.membership_plan || meta.plan_name),
-    repeat_customer: importedRepeatChecked(lead) ? 'Yes' : 'No',
+    // TeleCRM checkbox value: "true" when ticked, empty otherwise. autocare rejects "Yes" as not-repeat.
+    repeat_customer: importedRepeatChecked(lead) ? 'true' : '',
     ...(doneLabel ? { service_done: doneLabel } : {}),
     employe: str(opts.assigneeEmail) || str(lead._assignee_email),
-    ...bill,
   };
 }
 
@@ -175,12 +153,15 @@ export function applyWorkshopLeadPhpPayload(
   const canonical = workshopLeadCanonicalFields(lead, opts);
   const status = String(body.status || '').trim() || 'Converted - Service Done';
   const keepNote = str(body.system_note);
-  return {
+  const out: Record<string, unknown> = {
     ...body,
     ...canonical,
     status,
     ...(keepNote ? { system_note: keepNote } : {}),
   };
+  // Send exactly the TeleCRM keys: extra bill / visit flags made autocare overwrite the old visit's bill state.
+  for (const k of NON_TELECRM_WORKSHOP_KEYS) delete out[k];
+  return out;
 }
 
 function strId(v: unknown) {
@@ -211,11 +192,9 @@ export function needsServiceDoneApiSend(
   lead: Record<string, any>,
   opts?: { skipServiceDoneApi?: boolean; prevLead?: Record<string, any> | null },
 ): boolean {
-  if (opts?.skipServiceDoneApi || isServiceDoneReconfirmOnly(meta)) return false;
-  const next = normalizeCrmResult(nextResult);
-  if (next !== 'SERVICE_DONE') return false;
-  const prev = normalizeCrmResult(prevResult);
-  if (serviceDoneWorkshopChanged(opts?.prevLead, lead, meta)) return true;
-  if (prev !== 'SERVICE_DONE') return true;
-  return isReServiceDoneSend(prev, next, lead, meta);
+  if (opts?.skipServiceDoneApi) return false;
+  if (normalizeCrmResult(nextResult) !== 'SERVICE_DONE') return false;
+  if (isReServiceDoneSend(prevResult, nextResult)) return true;
+  // Already Service Done and only the workshop changed → push the new workshop.
+  return serviceDoneWorkshopChanged(opts?.prevLead, lead, meta);
 }

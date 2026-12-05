@@ -1,16 +1,12 @@
 import 'server-only';
 import {
-  allowAnotherServiceDoneApi,
-  alreadySentThisServiceVisit,
   applyWorkshopLeadPhpPayload,
-  becameServiceDone,
   needsServiceDoneApiSend,
-  priorWorkshopApiSent,
   serviceDoneVisitKey,
   workshopLeadCanonicalFields,
 } from '@/lib/crm/serviceDoneResend';
 import { serviceDoneIstLabel } from '@/lib/crm/serviceVisits';
-import { hasApiTemplate, normalizeCrmResult, runApiTemplatesForStatusChange } from '@/lib/crm/apiTemplates';
+import { normalizeCrmResult, runApiTemplatesForStatusChange } from '@/lib/crm/apiTemplates';
 import { logAutocareServiceDoneActivity } from '@/lib/telecaller/leadActivityAudit';
 
 /**
@@ -31,14 +27,14 @@ import { logAutocareServiceDoneActivity } from '@/lib/telecaller/leadActivityAud
 const DEFAULT_URL = 'https://www.myfngautocare.com/admin/telecrmapi/workshop-lead.php';
 const TIMEOUT_MS = 10_000;
 /** Two save paths can fire for one click; ignore a second send within this window. */
-const DEDUPE_MS = 5 * 60_000;
+const DEDUPE_MS = 60_000;
 
 export function isServiceDoneResult(value: unknown): boolean {
   const v = String(value || '').trim().toUpperCase();
   return v === 'SERVICE_DONE' || v === 'COMPLETED';
 }
 
-export { becameServiceDone } from '@/lib/crm/serviceDoneResend';
+export { isReServiceDoneSend as becameServiceDone } from '@/lib/crm/serviceDoneResend';
 
 function istDateTime(d = new Date()) {
   return new Intl.DateTimeFormat('en-GB', {
@@ -90,7 +86,7 @@ export function buildWorkshopLeadPayload(
 export async function sendServiceDoneToWorkshopPanel(
   db: any,
   leadId: string,
-  opts: { actorName?: string | null } = {},
+  opts: { actorName?: string | null; force?: boolean } = {},
 ): Promise<{ ok: boolean; skipped?: string; error?: string; status?: number }> {
   const token = str(process.env.WORKSHOP_LEAD_API_TOKEN);
   if (!token) return { ok: false, skipped: 'WORKSHOP_LEAD_API_TOKEN not set' };
@@ -130,22 +126,8 @@ export async function sendServiceDoneToWorkshopPanel(
     await logAutocare({ ok: false, skipped: 'lead is not Service Done', actorName: opts.actorName || null });
     return { ok: false, skipped: 'lead is not Service Done' };
   }
-  const allowResend = allowAnotherServiceDoneApi(lead, meta);
-  const workshopResend =
-    priorWorkshopApiSent(meta) &&
-    str(lead.workshop_id) &&
-    str(meta.service_done_api_workshop_id) &&
-    str(lead.workshop_id) !== str(meta.service_done_api_workshop_id);
-  if (allowResend && alreadySentThisServiceVisit(meta) && !workshopResend) {
-    await logAutocare({
-      ok: true,
-      skipped: 'already sent for this service date',
-      actorName: opts.actorName || null,
-    });
-    return { ok: true, skipped: 'already sent for this service date' };
-  }
   const lastSent = Date.parse(str(meta.service_done_api_at));
-  if (!allowResend && Number.isFinite(lastSent) && Date.now() - lastSent < DEDUPE_MS) {
+  if (!opts.force && Number.isFinite(lastSent) && Date.now() - lastSent < DEDUPE_MS) {
     await logAutocare({ ok: true, skipped: 'already sent', actorName: opts.actorName || null });
     return { ok: true, skipped: 'already sent' };
   }
@@ -265,10 +247,8 @@ export function queueLeadStatusApis(
       }));
     }
     if (!wantServiceDone) return;
-    if (fired > 0) return;
-    const hasTpl = await hasApiTemplate(db, 'SERVICE_DONE');
-    if (!hasTpl || matched === 0 || matched === null || (matched > 0 && fired === 0)) {
-      await sendServiceDoneToWorkshopPanel(db, leadId, { actorName });
-    }
+    // An active Service Done template handled it (sent, or skipped as a duplicate of this same save).
+    if (matched !== null && matched > 0) return;
+    await sendServiceDoneToWorkshopPanel(db, leadId, { actorName });
   })().catch((e) => console.warn('[lead-status apis] error', leadId, e?.message || e));
 }

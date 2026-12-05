@@ -1,8 +1,6 @@
 import 'server-only';
 import { importedRepeatChecked } from '@/lib/crm/repeatCustomer';
 import {
-  alreadySentThisServiceVisit,
-  isReServiceDoneSend,
   needsServiceDoneApiSend,
   serviceDoneVisitKey,
   workshopBillAwaitingFields,
@@ -49,6 +47,8 @@ export type RunResult = {
 };
 
 const DEDUPE_MS = 5 * 60_000;
+/** Service Done: only swallow the duplicate fire of one save (two save paths), not a real re-Service Done. */
+const SERVICE_DONE_DEDUPE_MS = 60_000;
 
 async function stampServiceDoneVisitKey(db: any, leadId: string, visitKey: string) {
   const key = String(visitKey || '').trim().slice(0, 10);
@@ -503,13 +503,14 @@ export async function runApiTemplatesForStatusChange(
   const lead = await loadLeadForTemplate(db, { id: leadId });
   if (!lead) return { matched: templates.length, fired: 0 };
 
-  const since = new Date(Date.now() - DEDUPE_MS).toISOString();
+  const isServiceDone = next === 'SERVICE_DONE';
+  const since = new Date(Date.now() - (isServiceDone ? SERVICE_DONE_DEDUPE_MS : DEDUPE_MS)).toISOString();
   const leadMeta = lead.coupon_meta && typeof lead.coupon_meta === 'object' ? lead.coupon_meta : {};
   let fired = 0;
-  const reServiceDone = isReServiceDoneSend(prev, next, lead, leadMeta);
-  const visitKey = reServiceDone ? serviceDoneVisitKey(leadMeta) : '';
+  const visitKey = isServiceDone ? serviceDoneVisitKey(leadMeta) : '';
   for (const tpl of templates as ApiTemplate[]) {
-    if (tpl.send_once_per_lead && !reServiceDone) {
+    // Service Done re-fires every time the lead comes back into Service Done (TeleCRM behaviour).
+    if (tpl.send_once_per_lead && !isServiceDone) {
       // Booking confirmed leads the old sheet code already sent carry won_sheet_at.
       if (next === 'BOOKING_CONFIRMED' && leadMeta.won_sheet_at) continue;
       const { data: ever } = await db
@@ -521,18 +522,6 @@ export async function runApiTemplatesForStatusChange(
         .eq('ok', true)
         .limit(1);
       if (ever?.length) continue;
-    } else if (reServiceDone) {
-      if (alreadySentThisServiceVisit(leadMeta)) continue;
-      const { data: recent } = await db
-        .from('crm_api_template_runs')
-        .select('id')
-        .eq('template_id', tpl.id)
-        .eq('lead_id', leadId)
-        .eq('trigger', next)
-        .eq('ok', true)
-        .gte('created_at', since)
-        .limit(1);
-      if (recent?.length) continue;
     } else {
       // Two save paths can fire for one click — send once per template + lead + status.
       const { data: recent } = await db

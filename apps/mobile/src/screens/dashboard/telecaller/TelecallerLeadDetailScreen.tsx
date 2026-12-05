@@ -3994,7 +3994,7 @@ export default function TelecallerLeadDetailScreen({
                       <Text style={{ fontSize: 12, fontWeight: '800', color: '#78350F' }}>
                         Nayi service — Repeat + nayi date {activityData.serviceDoneMode === 'new_visit' ? '✓' : ''}
                       </Text>
-                      <Text style={{ fontSize: 10, color: '#92400E', marginTop: 2 }}>autocare Won pe naya row</Text>
+                      <Text style={{ fontSize: 10, color: '#92400E', marginTop: 2 }}>autocare: Repeat History mein add</Text>
                     </TouchableOpacity>
                   </View>
                 ) : null}
